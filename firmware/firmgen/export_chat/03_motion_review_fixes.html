@@ -1,0 +1,2102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Read docs/FIRMWARE_RULES.md, docs/PIN_MAP.md, docs/BOARD_BEHAVIOUR.md and docs/PROTOCOL.md first and follow them exactly.
+
+Add the inputs and motion modules for the two limit switches and both 28BYJ-48 steppers.
+
+1. Limit inputs with 5 ms debounce. HIGH = at the switch or broken wire.
+2. Half-step drive from a hardware timer (GPTimer) with a speed ramp. Start with a 1200 us half-step, never faster than 900 us. Both motors can run together.
+3. Positions in mm using the constants in PIN_MAP.md. Store in NVS: steps per mm, direction invert, travel limits and speed for each motor.
+4. Homing, only when I type `home`: lift up to its switch first, then jaws open to their switch. If a switch is already HIGH, back off until it releases, then approach slowly. If it does not release within 5 mm, or is not reached within 1.3 x full travel, stop with a clear error and state STOPPED.
+5. Before homing, allow only small test moves: `jog lift &lt;mm&gt;` and `jog jaw &lt;mm&gt;`, at most 5 mm each. Positive lift is up and positive jaw is open. Never move further into a switch that is HIGH.
+6. After homing: `lift &lt;0..60&gt;` and `jaw &lt;40..90&gt;`. Commands `stop`, `invert lift|jaw`, `cal lift|jaw &lt;steps_per_mm&gt;`, `limits`.
+7. `stop` must halt both motors within 50 ms, also while homing.
+8. A limit switch that goes HIGH in the direction of travel must stop that motor from the step timer itself, not only from a task.
+9. After reset no coil may be energised until I type a motion command.
+10. Show live lift and jaw position, limit states and the state name in `status`.
+
+Build it and fix all errors. Then stop, list the files you changed and give me the test steps. Do not flash. This plan is approved, so start coding without asking me to confirm it. Ask only if the documents conflict.
+ — CraftifAI Export</title>
+  <style>
+  /* ── Reset & base ──────────────────────────────────────────────── */
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html { font-size: 15px; }
+  body {
+    background: #0d1117;
+    color: #e2e8f0;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    line-height: 1.65;
+    min-height: 100vh;
+  }
+  a { color: #3ec6ff; }
+
+  /* ── Page wrapper ───────────────────────────────────────────────── */
+  .page { max-width: 860px; margin: 0 auto; padding: 32px 20px 80px; }
+
+  /* ── Header ─────────────────────────────────────────────────────── */
+  .export-header {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 20px 24px;
+    background: linear-gradient(135deg, #161b22 0%, #0d1117 100%);
+    border: 1px solid rgba(62,198,255,.22);
+    border-radius: 12px;
+    margin-bottom: 32px;
+    box-shadow: 0 0 24px rgba(62,198,255,.06);
+  }
+  .brand-logo {
+    width: 40px; height: 40px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, #3ec6ff 0%, #01fc4c 100%);
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 800; font-size: 18px; color: #0d1117; flex-shrink: 0;
+  }
+  .brand-name { font-size: 1.05rem; font-weight: 700; color: #3ec6ff; letter-spacing: .04em; }
+  .chat-title { font-size: 1.15rem; font-weight: 600; color: #e2e8f0; margin-top: 2px; }
+  .meta { font-size: .78rem; color: #64748b; margin-top: 4px; }
+  .meta span { margin-right: 12px; }
+
+  /* ── Messages ───────────────────────────────────────────────────── */
+  .messages {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+  .msg { display: flex; align-items: flex-start; gap: 12px; width: 100%; }
+
+  /* Avatars */
+  .msg-avatar {
+    flex-shrink: 0;
+    width: 34px; height: 34px;
+    border-radius: 8px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: .72rem; font-weight: 700; letter-spacing: .03em;
+  }
+  .user-avatar { background: rgba(62,198,255,.15); color: #3ec6ff; border: 1px solid rgba(62,198,255,.3); order: 2; }
+  .assistant-avatar { background: rgba(1,252,76,.1); color: #01fc4c; border: 1px solid rgba(1,252,76,.25); }
+
+  /* Bubbles */
+  .msg-bubble {
+    max-width: 78%;
+    padding: 12px 16px;
+    border-radius: 12px;
+    font-size: .92rem;
+  }
+  .user-msg { flex-direction: row-reverse; }
+  .user-bubble {
+    background: #1a2233;
+    border: 1px solid rgba(62,198,255,.2);
+    border-radius: 12px 4px 12px 12px;
+  }
+  .assistant-bubble {
+    background: #141a23;
+    border: 1px solid rgba(255,255,255,.07);
+    border-radius: 4px 12px 12px 12px;
+  }
+
+  /* Tool / diff / plain messages (full-width) */
+  .tool-msg, .diff-msg, .plain-msg { flex-direction: column; padding-left: 46px; }
+  .plain-bubble {
+    background: #0f1925; border: 1px solid rgba(255,255,255,.06);
+    border-radius: 8px; padding: 10px 14px; font-size:.88rem; color:#94a3b8;
+  }
+
+  /* ── Inline text ────────────────────────────────────────────────── */
+  .msg-text p { margin-bottom: .5em; }
+  .msg-text p:last-child { margin-bottom: 0; }
+  .msg-text h1,.msg-text h2,.msg-text h3,.msg-text h4,.msg-text h5,.msg-text h6 {
+    margin: .6em 0 .3em; line-height: 1.3;
+    color: #e2e8f0;
+  }
+  .msg-text ul, .msg-text ol { padding-left: 1.4em; margin-bottom: .5em; }
+  .msg-text li { margin-bottom: .2em; }
+  .msg-text blockquote {
+    border-left: 3px solid rgba(62,198,255,.4);
+    padding-left: 12px; margin: .5em 0;
+    color: #94a3b8; font-style: italic;
+  }
+  .msg-text hr { border: none; border-top: 1px solid rgba(255,255,255,.1); margin:.75em 0; }
+  .msg-text code {
+    background: rgba(255,255,255,.08);
+    border-radius: 4px; padding: 1px 5px;
+    font-family: 'Cascadia Code','Fira Code',Consolas,monospace;
+    font-size: .87em; color: #3ec6ff;
+  }
+  .msg-text strong { color: #f8fafc; font-weight: 600; }
+  .msg-text em { color: #94a3b8; }
+  .msg-text a { color: #3ec6ff; }
+
+  /* ── Code blocks ────────────────────────────────────────────────── */
+  .code-block {
+    background: #0a0e14;
+    border: 1px solid rgba(62,198,255,.12);
+    border-radius: 8px;
+    padding: 14px 16px;
+    overflow-x: auto;
+    margin: 8px 0 4px;
+    font-family: 'Cascadia Code','Fira Code',Consolas,monospace;
+    font-size: .84rem;
+    line-height: 1.55;
+    white-space: pre;
+    color: #cdd6f4;
+  }
+  .code-block code { background: none; padding: 0; border-radius: 0; color: inherit; font-size: inherit; }
+
+  /* ── Tool calls ─────────────────────────────────────────────────── */
+  .tool-call, .tool-result, .reasoning, .diff-details {
+    background: #10161e;
+    border: 1px solid rgba(255,255,255,.07);
+    border-radius: 8px;
+    padding: 2px 0;
+    margin: 4px 0;
+    font-size: .88rem;
+  }
+  .tool-call summary, .tool-result summary, .reasoning summary, .diff-details summary {
+    cursor: pointer;
+    padding: 9px 14px;
+    color: #94a3b8;
+    user-select: none;
+    list-style: none;
+    display: flex; align-items: center; gap: 6px;
+  }
+  .tool-call summary::-webkit-details-marker,
+  .tool-result summary::-webkit-details-marker,
+  .reasoning summary::-webkit-details-marker,
+  .diff-details summary::-webkit-details-marker { display: none; }
+  .tool-call[open] summary,
+  .tool-result[open] summary,
+  .reasoning[open] summary,
+  .diff-details[open] summary { color: #e2e8f0; }
+  .tool-ok summary { color: #4ade80; }
+  .tool-failed summary { color: #f87171; }
+  .reasoning summary { color: #a78bfa; }
+  .reasoning-body { padding: 8px 14px 12px; font-size:.86rem; color:#94a3b8; }
+
+  /* ── Diff ───────────────────────────────────────────────────────── */
+  .diff-chunk { margin: 8px 14px 12px; }
+  .diff-header { font-size:.82rem; color:#64748b; margin-bottom:6px; }
+  .diff-body { font-family:'Cascadia Code','Fira Code',Consolas,monospace; font-size:.83rem; }
+  .diff-remove { background: rgba(248,113,113,.1); color:#fca5a5; padding:0 6px; }
+  .diff-add    { background: rgba(74,222,128,.08); color:#86efac; padding:0 6px; }
+  .diff-note {
+    margin-top: 6px; padding: 6px 10px;
+    background: #0f1925; border: 1px solid rgba(255,255,255,.06);
+    border-left: 3px solid rgba(62,198,255,.4); border-radius: 6px;
+  }
+  .diff-note-label { font-size:.74rem; color:#64748b; margin-bottom:2px; }
+  .diff-note-body {
+    font-family:'Cascadia Code','Fira Code',Consolas,monospace; font-size:.8rem;
+    color:#94a3b8; white-space: pre-wrap; word-break: break-word;
+  }
+
+  /* ── Image note ─────────────────────────────────────────────────── */
+  .img-note { margin-top: 6px; font-size: .82rem; color: #64748b; }
+
+  /* ── Footer ─────────────────────────────────────────────────────── */
+  .category-summary {
+    margin-top: 20px;
+    padding: 14px 16px;
+    border: 1px solid rgba(74,222,128,.35);
+    border-radius: 10px;
+    background: rgba(74,222,128,.06);
+    font-size: .86rem;
+  }
+  .category-summary .cs-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-weight: 600; margin-bottom: 6px; }
+  .category-summary .cs-muted { color: #94a3b8; }
+  .category-summary > div { margin-top: 4px; }
+  .category-summary .code-block { margin-top: 6px; }
+  .export-footer {
+    margin-top: 48px;
+    text-align: center;
+    font-size: .76rem;
+    color: #334155;
+  }
+</style>
+</head>
+<body>
+  <div class="page">
+
+    <div class="export-header">
+      <div class="brand-logo">C</div>
+      <div>
+        <div class="brand-name">CraftifAI</div>
+        <div class="chat-title">Read docs/FIRMWARE_RULES.md, docs/PIN_MAP.md, docs/BOARD_BEHAVIOUR.md and docs/PROTOCOL.md first and follow them exactly.
+
+Add the inputs and motion modules for the two limit switches and both 28BYJ-48 steppers.
+
+1. Limit inputs with 5 ms debounce. HIGH = at the switch or broken wire.
+2. Half-step drive from a hardware timer (GPTimer) with a speed ramp. Start with a 1200 us half-step, never faster than 900 us. Both motors can run together.
+3. Positions in mm using the constants in PIN_MAP.md. Store in NVS: steps per mm, direction invert, travel limits and speed for each motor.
+4. Homing, only when I type `home`: lift up to its switch first, then jaws open to their switch. If a switch is already HIGH, back off until it releases, then approach slowly. If it does not release within 5 mm, or is not reached within 1.3 x full travel, stop with a clear error and state STOPPED.
+5. Before homing, allow only small test moves: `jog lift &lt;mm&gt;` and `jog jaw &lt;mm&gt;`, at most 5 mm each. Positive lift is up and positive jaw is open. Never move further into a switch that is HIGH.
+6. After homing: `lift &lt;0..60&gt;` and `jaw &lt;40..90&gt;`. Commands `stop`, `invert lift|jaw`, `cal lift|jaw &lt;steps_per_mm&gt;`, `limits`.
+7. `stop` must halt both motors within 50 ms, also while homing.
+8. A limit switch that goes HIGH in the direction of travel must stop that motor from the step timer itself, not only from a task.
+9. After reset no coil may be energised until I type a motion command.
+10. Show live lift and jaw position, limit states and the state name in `status`.
+
+Build it and fix all errors. Then stop, list the files you changed and give me the test steps. Do not flash. This plan is approved, so start coding without asking me to confirm it. Ask only if the documents conflict.
+</div>
+        <div class="meta">
+          <span>🤖 local_openai_proxy/gpt-6.1-sol</span>
+          <span>📅 Started Dec 18, 2026</span>
+          <span>💬 26 messages</span>
+          <span>📤 Exported December 19, 2026 at 11:49 AM</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="messages">
+      
+    <div class="msg user-msg">
+      <div class="msg-avatar user-avatar">U</div>
+      <div class="msg-bubble user-bubble">
+        <div class="msg-text">Read docs/FIRMWARE_RULES.md, docs/PIN_MAP.md, docs/BOARD_BEHAVIOUR.md and docs/PROTOCOL.md first and follow them exactly.<br><br>Add the inputs and motion modules for the two limit switches and both 28BYJ-48 steppers.<br><br>1. Limit inputs with 5 ms debounce. HIGH = at the switch or broken wire.<br>2. Half-step drive from a hardware timer (GPTimer) with a speed ramp. Start with a 1200 us half-step, never faster than 900 us. Both motors can run together.<br>3. Positions in mm using the constants in PIN_MAP.md. Store in NVS: steps per mm, direction invert, travel limits and speed for each motor.<br>4. Homing, only when I type `home`: lift up to its switch first, then jaws open to their switch. If a switch is already HIGH, back off until it releases, then approach slowly. If it does not release within 5 mm, or is not reached within 1.3 x full travel, stop with a clear error and state STOPPED.<br>5. Before homing, allow only small test moves: `jog lift &lt;mm&gt;` and `jog jaw &lt;mm&gt;`, at most 5 mm each. Positive lift is up and positive jaw is open. Never move further into a switch that is HIGH.<br>6. After homing: `lift &lt;0..60&gt;` and `jaw &lt;40..90&gt;`. Commands `stop`, `invert lift|jaw`, `cal lift|jaw &lt;steps_per_mm&gt;`, `limits`.<br>7. `stop` must halt both motors within 50 ms, also while homing.<br>8. A limit switch that goes HIGH in the direction of travel must stop that motor from the step timer itself, not only from a task.<br>9. After reset no coil may be energised until I type a motion command.<br>10. Show live lift and jaw position, limit states and the state name in `status`.<br><br>Build it and fix all errors. Then stop, list the files you changed and give me the test steps. Do not flash. This plan is approved, so start coding without asking me to confirm it. Ask only if the documents conflict.<br></div>
+        
+      </div>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>mcu_project</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;operation&quot;: &quot;validate&quot;,
+  &quot;project_name&quot;: &quot;&quot;,
+  &quot;template&quot;: &quot;&quot;,
+  &quot;target&quot;: &quot;&quot;,
+  &quot;if_exists&quot;: &quot;&quot;,
+  &quot;project_path&quot;: &quot;C:\\Users\\Saiaravindhan\\craftifai-workspace\\gripsense&quot;,
+  &quot;filter&quot;: &quot;&quot;,
+  &quot;reference_examples&quot;: &quot;&quot;,
+  &quot;capability&quot;: &quot;&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>✓ Project &#39;C:\Users\Saiaravindhan\craftifai-workspace\gripsense&#39; is valid (standard layout).
+
+TARGET: the recorded board is pcbcupid-glyph-c5 (the session&#39;s active board), which does not match any MCU family FirmGen recognises by name.
+The code itself does, though — this tree carries main/ (esp32), an sdkconfig (esp32). Work can proceed on that basis. Tell the user we could not place the board NAME and ask for the MCU part number if it matters; do not tell them the board is unsupported, because we have not established that.
+
+PROJECT PROFILE: 597 translation units from build/compile_commands.json
+17 source files across 6 directories.
+Layer roles named for 5 of 6 source directories.
+
+Mapped:
+  firmware/bsp -&gt; bsp (name match only)
+  firmware/configs -&gt; configs (name match only)
+  firmware/interfaces -&gt; interfaces (name match only)
+  firmware/platforms/esp32 -&gt; platforms (name match only)
+  firmware/services -&gt; services (name match only)
+
+UNMAPPED — real source we will read, whose architectural role is unknown.
+These are not empty and not excluded; nothing has guessed a role for them:
+  main
+
+Excluded:
+  build (build output)
+
+→ TELL THE USER THIS, in your own words, in your next message and before doing anything else: what kind of project this is, whether FirmGen can work on it, and what you need from them if anything. Do not silently continue.</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>cat</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;paths&quot;: &quot;docs/FIRMWARE_RULES.md,docs/PIN_MAP.md,docs/BOARD_BEHAVIOUR.md,docs/PROTOCOL.md&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>Paths found:
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\docs\PIN_MAP.md
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\docs\FIRMWARE_RULES.md
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\docs\PROTOCOL.md
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\docs\BOARD_BEHAVIOUR.md
+</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>tree</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:\\Users\\Saiaravindhan\\craftifai-workspace\\gripsense\\firmware&quot;,
+  &quot;use_ast&quot;: true
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>/
+  /
+    Users/
+      Saiaravindhan/
+        craftifai-workspace/
+          gripsense/
+            firmware/
+              configs/
+                app_config.h
+              services/
+                arch_ir.h
+                console.c
+                control.c
+                net.h
+                servo.h
+                settings.h
+                console.h
+                control.h
+                pads.h
+                rfid.h
+                motion.h
+                inputs.h
+              platforms/
+                esp32/
+                  board_port.c
+              bsp/
+                pins.h
+              interfaces/
+                board_port.h</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>cat</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;paths&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/services/control.c,C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/services/console.c,C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/platforms/esp32/board_port.c,C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/interfaces/board_port.h,C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/services/motion.h,C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/services/inputs.h,C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/configs/app_config.h,C:/Users/Saiaravindhan/craftifai-workspace/gripsense/gripsense.c,C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/services/control.h&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>Paths found:
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\interfaces\board_port.h
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\control.c
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\console.c
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\motion.h
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\board_port.c
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\configs\app_config.h
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\control.h
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\inputs.h
+
+Problems:
+The path &quot;C:\\Users\\Saiaravindhan\\craftifai-workspace\\gripsense\\gripsense.c&quot; does not exist. There are no similar names either.
+</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>strategic_planning</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;important_paths&quot;: &quot;firmware/services/control.c,firmware/platforms/esp32/board_port.c,docs/PIN_MAP.md,docs/FIRMWARE_RULES.md&quot;,
+  &quot;mode&quot;: &quot;plan&quot;,
+  &quot;focus&quot;: &quot;&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code># Plan
+## Plan
+The existing project is an ESP-IDF C application for the confirmed ESP32-C5. Work can proceed in this project; no board-identification question or new project is needed. The requested implementation is already approved. No clarification is needed unless reading the complete documents reveals an actual conflict.
+
+### Defaults and boundaries
+- Keep ESP-IDF v5.5.0, target `esp32c5`, 4 MB flash, no PSRAM, USB Serial/JTAG console only, and the existing project conventions.
+- Preserve the exact documented wiring: lift coils GPIO9/8/4/5, jaw coils GPIO24/23/15/10, lift limit GPIO26, jaw-open limit GPIO27. Use the external pull-ups; HIGH means switch activation or broken wiring. Never drive GPIO0, use GPIO13/14 as general I/O, use GPIO16–22, or enable UART0.
+- Use 90.1 half-steps/mm for lift and 36.0 half-steps/mm of jaw gap as initial, explicitly uncalibrated defaults. Lift home is 60 mm; jaw home is 90 mm. Absolute operating envelopes remain lift 0–60 mm and jaw 40–90 mm.
+- Unless the full documents specify otherwise, normal moves start at a 1200 µs half-step interval, ramp toward a conservative 1000 µs cruise interval in bounded 5 µs-per-step changes, and decelerate before arrival. Never schedule intervals below 900 µs. Slow homing approach defaults to 2400 µs. A slower configured speed must not be exceeded at startup.
+- No automatic homing, movement, servo pulses, or coil energization at startup. Explicit pre-home jogs are the requested exception to motion inhibition, subject to document reconciliation. Never claim an absolute position is known before its reference is established.
+- Keep networking, RFID, servo, and other unrelated features unchanged. Do not flash.
+
+1. **t1 — Inspect the complete authoritative documents and existing implementation.** Read `docs/FIRMWARE_RULES.md`, `docs/PIN_MAP.md`, `docs/BOARD_BEHAVIOUR.md`, `docs/PROTOCOL.md`, and `sources/PRD.pdf.txt` with `cat`. Only excerpts of the first two and a PRD summary are currently available. Inspect the service headers, existing console/control/platform implementations, actual startup and build files, and installed ESP-IDF headers before editing.
+2. **t2 — Decide the verified integration and safety contract.** After inspection, settle exact state names, ownership, held-box behavior, homing completion semantics for this stepper-only change, and the C5-supported GPTimer/ISR arrangement. Apply documented precedence; if a genuine conflict remains, identify the conflicting clauses and ask only about that conflict.
+3. **t3 — Establish safe service interfaces and initialization.** Extend existing interfaces using project conventions. Preserve `control_start_stopped()` and `board_outputs_inhibit()` as the safe startup boundary, define bounded command/event exchange and coherent status snapshots, and ensure initialization failures cannot arm outputs.
+4. **t4 — Implement validated per-axis NVS settings.** Add the settings implementation behind `firmware/services/settings.h`. Persist calibration, direction inversion, travel limits, and speed with schema validation and checked commits. Reject unsafe values, preserve unrelated NVS data, and perform writes only while motion is stopped.
+5. **t5 — Implement raw and debounced limit inputs.** Add the inputs implementation behind `firmware/services/inputs.h`. Publish raw states and states stable for 5 ms, with timestamps and initialization validity. Provide a verified ISR-safe raw read for the motion timer; never delay the safety stop for debounce.
+6. **t6 — Implement the dual-axis GPTimer motion engine.** Add the motion implementation behind `firmware/services/motion.h`. Independently schedule both half-step sequences from hardware-timer deadlines, implement bounded ramps, count emitted steps, enforce software travel and time budgets, and stop positive travel immediately on a raw HIGH limit. Keep ISR work bounded and safe during flash-cache interruptions.
+7. **t7 — Implement the control task and homing state machine.** Extend `firmware/services/control.c` and `firmware/services/control.h` so only the control task requests motor actions. Implement bounded pre-home jogs, sequential lift-then-jaw homing, switch backoff/re-approach, absolute positioning after successful homing, high-priority stop handling, fault transitions to STOPPED, and the documented coil-holding policy.
+8. **t8 — Extend console commands and live status.** Integrate through `firmware/services/console.c` and the current USB console path in `firmware/platforms/esp32/board_port.c`, updating `dispatch_command()`, `print_status()`, and `board_console_run()` as appropriate without adding another USB owner. Implement all requested commands with strict parsing and explicit acceptance, completion, rejection, and fault reporting.
+9. **t9 — Connect startup and existing build registration.** Update the discovered application entrypoint and component registration in place. Initialize inhibited outputs, settings, inputs, motion, control, and console in a safe order. Create no automatic motion and preserve unrelated working features.
+10. **t10 — Add deterministic safety and state-machine tests.** Exercise debounce, limit direction handling, concurrent scheduling, step accounting, ramp bounds, all homing branches, stop priority, parser failures, NVS failures, and position validity using the project&#39;s existing test facilities or appropriately isolated new tests.
+11. **t11 — Build and fix the implementation.** Run plain `idf.py build`, resolve every error and warning originating in project code, rerun relevant tests, and check the final target, flash fit, memory use, and ISR call graph. Record exactly what was tested; compilation is not evidence of physical timing compliance.
+12. **t12 — Stop and hand off.** Do not flash. List the actual changed files, build/test results, and a short, ordered bench procedure covering reset inhibition, polarity checks, debounce and broken-wire behavior, homing, concurrent motion, position limits, persisted settings, coil holding, and measured stop/step timing.
+
+**Alternatives:** If the installed ESP32-C5 GPTimer driver cannot safely re-arm a shared next-deadline scheduler from its callback, use two hardware GPTimers only after confirming resource availability and ISR-safe APIs; retain hardware-timed stepping rather than substituting task delays or software-timer stepping. If available GPIO helpers are not cache-safe, use supported IRAM-safe configuration or verified target HAL/LL access instead of unverified register assumptions. If project-level automated testing is unavailable, isolate conversion, ramp, debounce, parser, and homing logic for host tests and clearly reserve electrical/timing claims for later bench measurement. If a required held-box signal or document rule cannot be reconciled safely, stop the affected implementation path and report the exact missing dependency or conflict rather than fabricating a reading or weakening safety.
+
+🗂️ Seeded the task list with 12 step(s) — track progress with the `task_list` tool.</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>cat</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;paths&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/bsp/pins.h,C:/Users/Saiaravindhan/craftifai-workspace/gripsense/main/main.c,C:/Users/Saiaravindhan/craftifai-workspace/gripsense/main/CMakeLists.txt,C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/services/settings.h,C:/Users/Saiaravindhan/craftifai-workspace/gripsense/sdkconfig.defaults&quot;
+}</code></pre>
+        </details>
+
+        <details class="tool-call">
+          <summary>🔧 <strong>mcu_project</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;operation&quot;: &quot;example_show&quot;,
+  &quot;project_name&quot;: &quot;&quot;,
+  &quot;template&quot;: &quot;peripherals/timer_group/gptimer&quot;,
+  &quot;target&quot;: &quot;&quot;,
+  &quot;if_exists&quot;: &quot;&quot;,
+  &quot;project_path&quot;: &quot;&quot;,
+  &quot;filter&quot;: &quot;gptimer&quot;,
+  &quot;reference_examples&quot;: &quot;&quot;,
+  &quot;capability&quot;: &quot;&quot;
+}</code></pre>
+        </details>
+
+        <details class="tool-call">
+          <summary>🔧 <strong>mcu_component</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;operation&quot;: &quot;api&quot;,
+  &quot;project_path&quot;: &quot;&quot;,
+  &quot;component&quot;: &quot;&quot;,
+  &quot;version&quot;: &quot;&quot;,
+  &quot;query&quot;: &quot;&quot;,
+  &quot;header&quot;: &quot;driver/gptimer.h&quot;,
+  &quot;symbol&quot;: &quot;&quot;,
+  &quot;idf_version&quot;: &quot;&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>Paths found:
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\sdkconfig.defaults
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\main\CMakeLists.txt
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\main\main.c
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\bsp\pins.h
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\settings.h
+</code></pre>
+      </details>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>✓ Read example &#39;peripherals/timer_group/gptimer&#39; for MECHANICS. No managed-component deps. Take design choices (transport, pins, credentials) from the user — ASK if unspecified; do not inherit the example&#39;s defaults.
+Reference example: peripherals/timer_group/gptimer (READ-ONLY — adapt the MECHANICS into firmware/; do NOT copy its app structure or its defaults)
+
+⚠ DECISIONS THIS EXAMPLE BAKES IN — confirm with the user, do NOT adopt silently:
+  (no explicit CONFIG_EXAMPLE_* detected; still take design choices — pins, transport, credentials — from the user, not the example)
+
+MECHANICS (use for API / struct fields / dependencies / CMake only):
+
+// ===== CMakeLists.txt =====
+# The following lines of boilerplate have to be in your project&#39;s CMakeLists
+# in this exact order for cmake to work correctly
+cmake_minimum_required(VERSION 3.16)
+
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+# &quot;Trim&quot; the build. Include the minimal set of components, main, and anything it depends on.
+idf_build_set_property(MINIMAL_BUILD ON)
+project(gptimer)
+
+
+// ===== sdkconfig.defaults =====
+# This file was generated using idf.py save-defconfig. It can be edited manually.
+# Espressif IoT Development Framework (ESP-IDF) Project Minimal Configuration
+#
+
+# Disable nano printf, because we need to print the timer count in %llu format
+CONFIG_NEWLIB_NANO_FORMAT=n
+
+
+// ===== main/CMakeLists.txt =====
+idf_component_register(SRCS &quot;gptimer_example_main.c&quot;
+                       PRIV_REQUIRES esp_driver_gptimer
+                       INCLUDE_DIRS &quot;.&quot;)
+
+
+// ===== main/gptimer_example_main.c =====
+/*
+ * SPDX-FileCopyrightText: 2010-2022 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: CC0-1.0
+ */
+
+#include &lt;stdio.h&gt;
+#include &quot;freertos/FreeRTOS.h&quot;
+#include &quot;freertos/task.h&quot;
+#include &quot;freertos/queue.h&quot;
+#include &quot;driver/gptimer.h&quot;
+#include &quot;esp_log.h&quot;
+
+static const char *TAG = &quot;example&quot;;
+
+typedef struct {
+    uint64_t event_count;
+} example_queue_element_t;
+
+static bool IRAM_ATTR example_timer_on_alarm_cb_v1(gptimer_handle_t timer, const gptimer_alarm_event_data_t *edata, void *user_data)
+{
+    BaseType_t high_task_awoken = pdFALSE;
+    QueueHandle_t queue = (QueueHandle_t)user_data;
+    // stop timer immediately
+    gptimer_stop(timer);
+    // Retrieve count value and send to queue
+    example_queue_element_t ele = {
+        .event_count = edata-&gt;count_value
+    };
+    xQueueSendFromISR(queue, &amp;ele, &amp;high_task_awoken);
+    // return whether we need to yield at the end of ISR
+    return (high_task_awoken == pdTRUE);
+}
+
+static bool IRAM_ATTR example_timer_on_alarm_cb_v2(gptimer_handle_t timer, const gptimer_alarm_event_data_t *edata, void *user_data)
+{
+    BaseType_t high_task_awoken = pdFALSE;
+    QueueHandle_t queue = (QueueHandle_t)user_data;
+    // Retrieve count value and send to queue
+    example_queue_element_t ele = {
+        .event_count = edata-&gt;count_value
+    };
+    xQueueSendFromISR(queue, &amp;ele, &amp;high_task_awoken);
+    // return whether we need to yield at the end of ISR
+    return (high_task_awoken == pdTRUE);
+}
+
+static bool IRAM_ATTR example_timer_on_alarm_cb_v3(gptimer_handle_t timer, const gptimer_alarm_event_data_t *edata, void *user_data)
+{
+    BaseType_t high_task_awoken = pdFALSE;
+    QueueHandle_t queue = (QueueHandle_t)user_data;
+    // Retrieve count value and send to queue
+    example_queue_element_t ele = {
+        .event_count = edata-&gt;count_value
+    };
+    xQueueSendFromISR(queue, &amp;ele, &amp;high_task_awoken);
+    // reconfigure alarm value
+    gptimer_alarm_config_t alarm_config = {
+        .alarm_count = edata-&gt;alarm_value + 1000000, // alarm in next 1s
+    };
+    gptimer_set_alarm_action(timer, &amp;alarm_config);
+    // return whether we need to yield at the end of ISR
+    return (high_task_awoken == pdTRUE);
+}
+
+void app_main(void)
+{
+    example_queue_element_t ele;
+    QueueHandle_t queue = xQueueCreate(10, sizeof(example_queue_element_t));
+    if (!queue) {
+        ESP_LOGE(TAG, &quot;Creating queue failed&quot;);
+        return;
+    }
+
+    ESP_LOGI(TAG, &quot;Create timer handle&quot;);
+    gptimer_handle_t gptimer = NULL;
+    gptimer_config_t timer_config = {
+        .clk_src = GPTIMER_CLK_SRC_DEFAULT,
+        .direction = GPTIMER_COUNT_UP,
+        .resolution_hz = 1000000, // 1MHz, 1 tick=1us
+    };
+    ESP_ERROR_CHECK(gptimer_new_timer(&amp;timer_config, &amp;gptimer));
+
+    gptimer_event_callbacks_t cbs = {
+        .on_alarm = example_timer_on_alarm_cb_v1,
+    };
+    ESP_ERROR_CHECK(gptimer_register_event_callbacks(gptimer, &amp;cbs, queue));
+
+    ESP_LOGI(TAG, &quot;Enable timer&quot;);
+    ESP_ERROR_CHECK(gptimer_enable(gptimer));
+
+    ESP_LOGI(TAG, &quot;Start timer, stop it at alarm event&quot;);
+    gptimer_alarm_config_t alarm_config1 = {
+        .alarm_count = 1000000, // period = 1s
+    };
+    ESP_ERROR_CHECK(gptimer_set_alarm_action(gptimer, &amp;alarm_config1));
+    ESP_ERROR_CHECK(gptimer_start(gptimer));
+    if (xQueueReceive(queue, &amp;ele, pdMS_TO_TICKS(2000))) {
+        ESP_LOGI(TAG, &quot;Timer stopped, count=%llu&quot;, ele.event_count);
+    } else {
+        ESP_LOGW(TAG, &quot;Missed one count event&quot;);
+    }
+
+    ESP_LOGI(TAG, &quot;Set count value&quot;);
+    ESP_ERROR_CHECK(gptimer_set_raw_count(gptimer, 100));
+    ESP_LOGI(TAG, &quot;Get count value&quot;);
+    uint64_t count;
+    ESP_ERROR_CHECK(gptimer_get_raw_count(gptimer, &amp;count));
+    ESP_LOGI(TAG, &quot;Timer count value=%llu&quot;, count);
+
+    // before updating the alarm callback, we should make sure the timer is not in the enable state
+    ESP_LOGI(TAG, &quot;Disable timer&quot;);
+    ESP_ERROR_CHECK(gptimer_disable(gptimer));
+    // set a new callback function
+    cbs.on_alarm = example_timer_on_alarm_cb_v2;
+    ESP_ERROR_CHECK(gptimer_register_event_callbacks(gptimer, &amp;cbs, queue));
+    ESP_LOGI(TAG, &quot;Enable timer&quot;);
+    ESP_ERROR_CHECK(gptimer_enable(gptimer));
+
+    ESP_LOGI(TAG, &quot;Start timer, auto-reload at alarm event&quot;);
+    gptimer_alarm_config_t alarm_config2 = {
+        .reload_count = 0,
+        .alarm_count = 1000000, // period = 1s
+        .flags.auto_reload_on_alarm = true,
+    };
+    ESP_ERROR_CHECK(gptimer_set_alarm_action(gptimer, &amp;alarm_config2));
+    ESP_ERROR_CHECK(gptimer_start(gptimer));
+    int record = 4;
+    while (record) {
+        if (xQueueReceive(queue, &amp;ele, pdMS_TO_TICKS(2000))) {
+            ESP_LOGI(TAG, &quot;Timer reloaded, count=%llu&quot;, ele.event_count);
+            record--;
+        } else {
+            ESP_LOGW(TAG, &quot;Missed one count event&quot;);
+        }
+    }
+    ESP_LOGI(TAG, &quot;Stop timer&quot;);
+    ESP_ERROR_CHECK(gptimer_stop(gptimer));
+
+    ESP_LOGI(TAG, &quot;Disable timer&quot;);
+    ESP_ERROR_CHECK(gptimer_disable(gptimer));
+    cbs.on_alarm = example_timer_on_alarm_cb_v3;
+    ESP_ERROR_CHECK(gptimer_register_event_callbacks(gptimer, &amp;cbs, queue));
+    ESP_LOGI(TAG, &quot;Enable timer&quot;);
+    ESP_ERROR_CHECK(gptimer_enable(gptimer));
+
+    ESP_LOGI(TAG, &quot;Start timer, update alarm value dynamically&quot;);
+    gptimer_alarm_config_t alarm_config3 = {
+        .alarm_count = 1000000, // period = 1s
+    };
+    ESP_ERROR_CHECK(gptimer_set_alarm_action(gptimer, &amp;alarm_config3));
+    ESP_ERROR_CHECK(gptimer_start(gptimer));
+    record = 4;
+    while (record) {
+        if (xQueueReceive(queue, &amp;ele, pdMS_TO_TICKS(2000))) {
+            ESP_LOGI(TAG, &quot;Timer alarmed, count=%llu&quot;, ele.event_count);
+            record--;
+        } else {
+            ESP_LOGW(TAG, &quot;Missed one count event&quot;);
+        }
+    }
+
+    ESP_LOGI(TAG, &quot;Stop timer&quot;);
+    ESP_ERROR_CHECK(gptimer_stop(gptimer));
+    ESP_LOGI(TAG, &quot;Disable timer&quot;);
+    ESP_ERROR_CHECK(gptimer_disable(gptimer));
+    ESP_LOGI(TAG, &quot;Delete timer&quot;);
+    ESP_ERROR_CHECK(gptimer_del_timer(gptimer));
+
+    vQueueDelete(queue);
+}
+</code></pre>
+      </details>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>✓ Found 1 source(s) for &#39;driver/gptimer.h&#39; — use these exact signatures.
+
+// ===== C:/Desktop/FirmGen/Prerequisites/06_ESP-IDF/esp-idf-release-v5.5/components/esp_driver_gptimer/include/driver/gptimer.h =====
+/*
+ * SPDX-FileCopyrightText: 2022-2024 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#pragma once
+
+#include &lt;stdint.h&gt;
+#include &lt;stdbool.h&gt;
+#include &quot;esp_err.h&quot;
+#include &quot;driver/gptimer_types.h&quot;
+#include &quot;driver/gptimer_etm.h&quot;
+
+#ifdef __cplusplus
+extern &quot;C&quot; {
+#endif
+
+/**
+ * @brief General Purpose Timer configuration
+ */
+typedef struct {
+    gptimer_clock_source_t clk_src;      /*!&lt; GPTimer clock source */
+    gptimer_count_direction_t direction; /*!&lt; Count direction */
+    uint32_t resolution_hz;              /*!&lt; Counter resolution (working frequency) in Hz,
+                                              hence, the step size of each count tick equals to (1 / resolution_hz) seconds */
+    int intr_priority;                   /*!&lt; GPTimer interrupt priority,
+                                              if set to 0, the driver will try to allocate an interrupt with a relative low priority (1,2,3) */
+    struct {
+        uint32_t intr_shared: 1;         /*!&lt; Set true, the timer interrupt number can be shared with other peripherals */
+        uint32_t allow_pd: 1;            /*!&lt; If set, driver allows the power domain to be powered off when system enters sleep mode.
+                                              This can save power, but at the expense of more RAM being consumed to save register context. */
+        uint32_t backup_before_sleep: 1; /*!&lt; @deprecated, same meaning as allow_pd */
+    } flags;                             /*!&lt; GPTimer config flags*/
+} gptimer_config_t;
+
+/**
+ * @brief Create a new General Purpose Timer, and return the handle
+ *
+ * @note The newly created timer is put in the &quot;init&quot; state.
+ *
+ * @param[in] config GPTimer configuration
+ * @param[out] ret_timer Returned timer handle
+ * @return
+ *      - ESP_OK: Create GPTimer successfully
+ *      - ESP_ERR_INVALID_ARG: Create GPTimer failed because of invalid argument
+ *      - ESP_ERR_NO_MEM: Create GPTimer failed because out of memory
+ *      - ESP_ERR_NOT_FOUND: Create GPTimer failed because all hardware timers are used up and no more free one
+ *      - ESP_FAIL: Create GPTimer failed because of other error
+ */
+esp_err_t gptimer_new_timer(const gptimer_config_t *config, gptimer_handle_t *ret_timer);
+
+/**
+ * @brief Delete the GPTimer handle
+ *
+ * @note A timer must be in the &quot;init&quot; state before it can be deleted.
+ *
+ * @param[in] timer Timer handle created by `gptimer_new_timer`
+ * @return
+ *      - ESP_OK: Delete GPTimer successfully
+ *      - ESP_ERR_INVALID_ARG: Delete GPTimer failed because of invalid argument
+ *      - ESP_ERR_INVALID_STATE: Delete GPTimer failed because the timer is not in init state
+ *      - ESP_FAIL: Delete GPTimer failed because of other error
+ */
+esp_err_t gptimer_del_timer(gptimer_handle_t timer);
+
+/**
+ * @brief Set GPTimer raw count value
+ *
+ * @note When updating the raw count of an active timer, the timer will immediately start counting from the new value.
+ * @note This function is allowed to run within ISR context
+ * @note If `CONFIG_GPTIMER_CTRL_FUNC_IN_IRAM` is enabled, this function will be placed in the IRAM by linker,
+ *       makes it possible to execute even when the Flash Cache is disabled.
+ *
+ * @param[in] timer Timer handle created by `gptimer_new_timer`
+ * @param[in] value Count value to be set
+ * @return
+ *      - ESP_OK: Set GPTimer raw count value successfully
+ *      - ESP_ERR_INVALID_ARG: Set GPTimer raw count value failed because of invalid argument
+ *      - ESP_FAIL: Set GPTimer raw count value failed because of other error
+ */
+esp_err_t gptimer_set_raw_count(gptimer_handle_t timer, uint64_t value);
+
+/**
+ * @brief Get GPTimer raw count value
+ *
+ * @note This function will trigger a software capture event and then return the captured count value.
+ * @note With the raw count value and the resolution returned from `gptimer_get_resolution`, you can convert the count value into seconds.
+ * @note This function is allowed to run within ISR context
+ * @note If `CONFIG_GPTIMER_CTRL_FUNC_IN_IRAM` is enabled, this function will be placed in the IRAM by linker,
+ *       makes it possible to execute even when the Flash Cache is disabled.
+ *
+ * @param[in] timer Timer handle created by `gptimer_new_timer`
+ * @param[out] value Returned GPTimer count value
+ * @return
+ *      - ESP_OK: Get GPTimer raw count value successfully
+ *      - ESP_ERR_INVALID_ARG: Get GPTimer raw count value failed because of invalid argument
+ *      - ESP_FAIL: Get GPTimer raw count value failed because of other error
+ */
+esp_err_t gptimer_get_raw_count(gptimer_handle_t timer, uint64_t *value);
+
+/**
+ * @brief Return the real resolution of the timer
+ *
+ * @note usually the timer resolution is same as what you configured in the `gptimer_config_t::resolution_hz`,
+ *       but some unstable clock source (e.g. RC_FAST) will do a calibration, the real resolution can be different from the configured one.
+ *
+ * @param[in] timer Timer handle created by `gptimer_new_timer`
+ * @param[out] out_resolution Returned timer resolution, in Hz
+ * @return
+ *      - ESP_OK: Get GPTimer resolution successfully
+ *      - ESP_ERR_INVALID_ARG: Get GPTimer resolution failed because of invalid argument
+ *      - ESP_FAIL: Get GPTimer resolution failed because of other error
+ */
+esp_err_t gptimer_get_resolution(gptimer_handle_t timer, uint32_t *out_resolution);
+
+/**
+ * @brief Get GPTimer captured count value
+ *
+ * @note Different from `gptimer_get_raw_count`, this function won&#39;t trigger a software capture event. It just returns the last captured count value.
+ *       It&#39;s especially useful when the capture has already been triggered by an external event and you want to read the captured value.
+ * @note This function is allowed to run within ISR context
+ * @note If `CONFIG_GPTIMER_CTRL_FUNC_IN_IRAM` is enabled, this function will be placed in the IRAM by linker,
+ *       makes it possible to execute even when the Flash Cache is disabled.
+ *
+ * @param[in] timer Timer handle created by `gptimer_new_timer`
+ * @param[out] value Returned captured count value
+ * @return
+ *      - ESP_OK: Get GPTimer captured count value successfully
+ *      - ESP_ERR_INVALID_ARG: Get GPTimer captured count value failed because of invalid argument
+ *      - ESP_FAIL: Get GPTimer captured count value failed because of other error
+ */
+esp_err_t gptimer_get_captured_count(gptimer_handle_t timer, uint64_t *value);
+
+/**
+ * @brief Group of supported GPTimer callbacks
+ * @note The callbacks are all running under ISR environment
+ * @note When CONFIG_GPTIMER_ISR_CACHE_SAFE is enabled, the callback itself and functions called by it should be placed in IRAM.
+ */
+typedef struct {
+    gptimer_alarm_cb_t on_alarm; /*!&lt; Timer alarm callback */
+} gptimer_event_callbacks_t;
+
+/**
+ * @brief Set callbacks for GPTimer
+ *
+ * @note User registered callbacks are expected to be runnable within ISR context
+ * @note The first call to this function needs to be before the call to `gptimer_enable`
+ * @note User can deregister a previously registered callback by calling this function and setting the callback member in the `cbs` structure to NULL.
+ *
+ * @param[in] timer Timer handle created by `gptimer_new_timer`
+ * @param[in] cbs Group of callback functions
+ * @param[in] user_data User data, which will be passed to callback functions directly
+ * @return
+ *      - ESP_OK: Set event callbacks successfully
+ *      - ESP_ERR_INVALID_ARG: Set event callbacks failed because of invalid argument
+ *      - ESP_ERR_INVALID_STATE: Set event callbacks failed because the timer is not in init state
+ *      - ESP_FAIL: Set event callbacks failed because of other error
+ */
+esp_err_t gptimer_register_event_callbacks(gptimer_handle_t timer, const gptimer_event_callbacks_t *cbs, void *user_data);
+
+/**
+ * @brief General Purpose Timer alarm configuration
+ */
+typedef struct {
+    uint64_t alarm_count;  /*!&lt; Alarm target count value */
+    uint64_t reload_count; /*!&lt; Alarm reload count value, effect only when `auto_reload_on_alarm` is set to true */
+    struct {
+        uint32_t auto_reload_on_alarm: 1; /*!&lt; Reload the count value by hardware, immediately at the alarm event */
+    } flags;                              /*!&lt; Alarm config flags*/
+} gptimer_alarm_config_t;
+
+/**
+ * @brief Set alarm event actions for GPTimer.
+ *
+ * @note This function is allowed to run within ISR context, so you can update new alarm action immediately in any ISR callback.
+ * @note If `CONFIG_GPTIMER_CTRL_FUNC_IN_IRAM` is enabled, this function will be placed in the IRAM by linker,
+ *       makes it possible to execute even when the Flash Cache is disabled.
+ *       In this case, please also ensure the `gptimer_alarm_config_t` instance is placed in the static data section
+ *       instead of in the read-only data section. e.g.: `static gptimer_alarm_config_t alarm_config = { ... };`
+ *
+ * @param[in] timer Timer handle created by `gptimer_new_timer`
+ * @param[in] config Alarm configuration, especially, set config to NULL means disabling the alarm function
+ * @return
+ *      - ESP_OK: Set alarm action for GPTimer successfully
+ *      - ESP_ERR_INVALID_ARG: Set alarm action for GPTimer failed because of invalid argument
+ *      - ESP_FAIL: Set alarm action for GPTimer failed because of other error
+ */
+esp_err_t gptimer_set_alarm_action(gptimer_handle_t timer, const gptimer_alarm_config_t *config);
+
+/**
+ * @brief Enable GPTimer
+ *
+ * @note This function will transit the timer state from &quot;init&quot; to &quot;enable&quot;.
+ * @note This function will enable the interrupt service, if it&#39;s lazy installed in `gptimer_register_event_callbacks`.
+ * @note This function will acquire a PM lock, if a specific source clock (e.g. APB) is selected in the `gptimer_config_t`, while `CONFIG_PM_ENABLE` is enabled.
+ * @note Enable a timer doesn&#39;t mean to start it. See also `gptimer_start` for how to make the timer start counting.
+ *
+ * @param[in] timer Timer handle created by `gptimer_new_timer`
+ * @return
+ *      - ESP_OK: Enable GPTimer successfully
+ *      - ESP_ERR_INVALID_ARG: Enable GPTimer failed because of invalid argument
+ *      - ESP_ERR_INVALID_STATE: Enable GPTimer failed because the timer is already enabled
+ *      - ESP_FAIL: Enable GPTimer failed because of other error
+ */
+esp_err_t gptimer_enable(gptimer_handle_t timer);
+
+/**
+ * @brief Disable GPTimer
+ *
+ * @note This function will transit the timer state from &quot;enable&quot; to &quot;init&quot;.
+ * @note This function will disable the interrupt service if it&#39;s installed.
+ * @note This function will release the PM lock if it&#39;s acquired in the `gptimer_enable`.
+ * @note Disable a timer doesn&#39;t mean to stop it. See also `gptimer_stop` for how to make the timer stop counting.
+ *
+ * @param[in] timer Timer handle created by `gptimer_new_timer`
+ * @return
+ *      - ESP_OK: Disable GPTimer successfully
+ *      - ESP_ERR_INVALID_ARG: Disable GPTimer failed because of invalid argument
+ *      - ESP_ERR_INVALID_STATE: Disable GPTimer failed because the timer is not enabled yet
+ *      - ESP_FAIL: Disable GPTimer failed because of other error
+ */
+esp_err_t gptimer_disable(gptimer_handle_t timer);
+
+/**
+ * @brief Start GPTimer (internal counter starts counting)
+ *
+ * @note This function will transit the timer state from &quot;enable&quot; to &quot;run&quot;.
+ * @note This function is allowed to run within ISR context
+ * @note If `CONFIG_GPTIMER_CTRL_FUNC_IN_IRAM` is enabled, this function will be placed in the IRAM by linker,
+ *       makes it possible to execute even when the Flash Cache is disabled.
+ *
+ * @param[in] timer Timer handle created by `gptimer_new_timer`
+ * @return
+ *      - ESP_OK: Start GPTimer successfully
+ *      - ESP_ERR_INVALID_ARG: Start GPTimer failed because of invalid argument
+ *      - ESP_ERR_INVALID_STATE: Start GPTimer failed because the timer is not enabled or is already in running
+ *      - ESP_FAIL: Start GPTimer failed because of other error
+ */
+esp_err_t gptimer_start(gptimer_handle_t timer);
+
+/**
+ * @brief Stop GPTimer (internal counter stops counting)
+ *
+ * @note This function will transit the timer state from &quot;run&quot; to &quot;enable&quot;.
+ * @note This function is allowed to run within ISR context
+ * @note If `CONFIG_GPTIMER_CTRL_FUNC_IN_IRAM` is enabled, this function will be placed in the IRAM by linker,
+ *       makes it possible to execute even when the Flash Cache is disabled.
+ *
+ * @param[in] timer Timer handle created by `gptimer_new_timer`
+ * @return
+ *      - ESP_OK: Stop GPTimer successfully
+ *      - ESP_ERR_INVALID_ARG: Stop GPTimer failed because of invalid argument
+ *      - ESP_ERR_INVALID_STATE: Stop GPTimer failed because the timer is not in running.
+ *      - ESP_FAIL: Stop GPTimer failed because of other error
+ */
+esp_err_t gptimer_stop(gptimer_handle_t timer);
+
+#ifdef __cplusplus
+}
+#endif
+</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>create_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/services/motion.h&quot;,
+  &quot;content&quot;: &quot;/** @file motion.h\n * @brief Control-task boundary for two independently timed stepper axes.\n */\n#ifndef MOTION_H\n#define MOTION_H\n#include &lt;stdbool.h&gt;\n#include &lt;stddef.h&gt;\n/** @brief Initialize settings, limit sampling, timer and sole motor control task.\n * @return true if all resources initialized; false leaves outputs inhibited.\n * @pre Call once after board_outputs_inhibit(). Does not initiate motion.\n */\nbool motion_init(void);\n/** @brief Queue a console command without waiting for motion completion.\n * @param[in] line Borrowed NUL-terminated command, fewer than 64 bytes.\n * @return true if accepted into queue; false if full or not initialized.\n * @note Non-blocking; only the control task changes motion state.\n */\nbool motion_command(const char *line);\n/** @brief Format a coherent position and limit snapshot.\n * @param[out] output Writable borrowed output buffer.\n * @param[in] capacity Buffer capacity in bytes, including terminator.\n * @note Positions before reference are relative, not absolute measurements.\n */\nvoid motion_status(char *output, size_t capacity);\n#endif\n&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (2 chunks)</summary>
+        
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\motion.h (L2–5)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp; * @brief Reserved motion module: no stepping or homing API in this skeleton.</div><div class="diff-remove">-&nbsp; * Only control may request future hardware-timed moves. Startup coil inhibition</div><div class="diff-remove">-&nbsp; * is implemented by board_outputs_inhibit(); no motion task is started.</div><div class="diff-add">+&nbsp; * @brief Control-task boundary for two independently timed stepper axes.</div></div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\motion.h (L8–8)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;#include &lt;stdbool.h&gt;</div><div class="diff-add">+&nbsp;#include &lt;stddef.h&gt;</div><div class="diff-add">+&nbsp;/** @brief Initialize settings, limit sampling, timer and sole motor control task.</div><div class="diff-add">+&nbsp; * @return true if all resources initialized; false leaves outputs inhibited.</div><div class="diff-add">+&nbsp; * @pre Call once after board_outputs_inhibit(). Does not initiate motion.</div><div class="diff-add">+&nbsp; */</div><div class="diff-add">+&nbsp;bool motion_init(void);</div><div class="diff-add">+&nbsp;/** @brief Queue a console command without waiting for motion completion.</div><div class="diff-add">+&nbsp; * @param[in] line Borrowed NUL-terminated command, fewer than 64 bytes.</div><div class="diff-add">+&nbsp; * @return true if accepted into queue; false if full or not initialized.</div><div class="diff-add">+&nbsp; * @note Non-blocking; only the control task changes motion state.</div><div class="diff-add">+&nbsp; */</div><div class="diff-add">+&nbsp;bool motion_command(const char *line);</div><div class="diff-add">+&nbsp;/** @brief Format a coherent position and limit snapshot.</div><div class="diff-add">+&nbsp; * @param[out] output Writable borrowed output buffer.</div><div class="diff-add">+&nbsp; * @param[in] capacity Buffer capacity in bytes, including terminator.</div><div class="diff-add">+&nbsp; * @note Positions before reference are relative, not absolute measurements.</div><div class="diff-add">+&nbsp; */</div><div class="diff-add">+&nbsp;void motion_status(char *output, size_t capacity);</div></div>
+        </div>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>create_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/platforms/esp32/motion_port.c&quot;,
+  &quot;content&quot;: &quot;/** @file motion_port.c\n * @brief Dual GPTimer step scheduling, NC limits, persisted axis settings and control ownership.\n * The control task alone arms moves; the ISR owns emitted step counts under a spinlock.\n */\n#include \&quot;motion.h\&quot;\n#include &lt;math.h&gt;\n#include &lt;stdint.h&gt;\n#include &lt;stdio.h&gt;\n#include &lt;string.h&gt;\n#include \&quot;app_config.h\&quot;\n#include \&quot;driver/gpio.h\&quot;\n#include \&quot;driver/gptimer.h\&quot;\n#include \&quot;esp_timer.h\&quot;\n#include \&quot;esp_log.h\&quot;\n#include \&quot;freertos/FreeRTOS.h\&quot;\n#include \&quot;freertos/task.h\&quot;\n#include \&quot;freertos/queue.h\&quot;\n#include \&quot;nvs.h\&quot;\n#include \&quot;nvs_flash.h\&quot;\n\n#define AXES 2U\n#define COILS 4U\n#define PHASES 8U\n#define COMMAND_BYTES 64U\n#define COMMAND_DEPTH 8U\n#define TIMER_TICK_US 100U\n#define START_US 1200U\n#define FASTEST_US 900U\n#define SLOW_HOME_US 2400U\n#define RAMP_US 5U\n#define DEBOUNCE_US INT64_C(5000)\n#define JOG_MAX_MM 5.0\n#define TRAVEL_FACTOR 1.3\n#define SETTINGS_VERSION 1U\n#define MAX_STEPS_MM 10000.0\n#define MAX_INTERVAL_US 10000U\n#define CONTROL_STACK_BYTES 6144U\n#define INPUT_STACK_BYTES 2048U\n#define TASK_PRIORITY 5U\n\n/* One versioned blob makes a settings commit atomic for both axes. */\ntypedef struct { double steps_mm; double low_mm; double high_mm; uint32_t interval_us; uint32_t inverted; } axis_config_t;\ntypedef struct { uint32_t version; axis_config_t axis[AXES]; } saved_config_t;\ntypedef struct {\n    int32_t steps;\n    uint32_t remaining;\n    uint32_t elapsed_us;\n    uint32_t interval_us;\n    uint32_t cruise_us;\n    uint32_t emitted;\n    uint8_t phase;\n    int8_t direction;\n    bool active;\n    bool hit_limit;\n    bool io_fault;\n    bool raw;\n    bool stable;\n    bool candidate;\n    int64_t changed_us;\n} axis_state_t;\ntypedef enum { HOME_NONE, HOME_RELEASE, HOME_SEEK, HOME_QUALIFY } home_phase_t;\nstatic const char *TAG = \&quot;motion\&quot;;\nstatic const gpio_num_t coil_pins[AXES][COILS] = {\n    {APP_LIFT_IN1_GPIO, APP_LIFT_IN2_GPIO, APP_LIFT_IN3_GPIO, APP_LIFT_IN4_GPIO},\n    {APP_JAW_IN1_GPIO, APP_JAW_IN2_GPIO, APP_JAW_IN3_GPIO, APP_JAW_IN4_GPIO}};\nstatic const gpio_num_t limit_pins[AXES] = {APP_LIFT_LIMIT_GPIO, APP_JAW_LIMIT_GPIO};\nstatic const uint8_t sequence[PHASES] = {1U,3U,2U,6U,4U,12U,8U,9U};\nstatic portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;\nstatic axis_state_t axes[AXES];\nstatic saved_config_t settings;\nstatic QueueHandle_t commands;\nstatic TaskHandle_t control_task;\nstatic gptimer_handle_t timer;\nstatic bool ready;\nstatic bool referenced;\nstatic bool homing;\nstatic bool faulted;\nstatic unsigned int home_axis;\nstatic home_phase_t home_phase;\nstatic int64_t home_deadline_us;\nstatic const char *state_name = \&quot;STOPPED\&quot;;\nstatic char last_error[64] = \&quot;none\&quot;;\n\n/* Raw switch state is consulted before every positive half-step, not after debounce. */\nstatic bool step_tick(gptimer_handle_t handle, const gptimer_alarm_event_data_t *event, void *context)\n{\n    (void)handle;\n    (void)event;\n    (void)context;\n    portENTER_CRITICAL_ISR(&amp;lock);\n    for (unsigned int a = 0U; a &lt; AXES; ++a)\n    {\n        axis_state_t *m = &amp;axes[a];\n        if (!m-&gt;active) { continue; }\n        m-&gt;raw = gpio_get_level(limit_pins[a]) != 0;\n        if ((m-&gt;direction &gt; 0) &amp;&amp; m-&gt;raw)\n        {\n            m-&gt;active = false;\n            m-&gt;hit_limit = true;\n            continue;\n        }\n        m-&gt;elapsed_us += TIMER_TICK_US;\n        if (m-&gt;elapsed_us &lt; m-&gt;interval_us) { continue; }\n        /* Do not catch up missed ticks with a burst of steps. */\n        m-&gt;elapsed_us = 0U;\n        const bool reverse = (m-&gt;direction &lt; 0) != (settings.axis[a].inverted != 0U);\n        m-&gt;phase = (uint8_t)((m-&gt;phase + (reverse ? 7U : 1U)) % PHASES);\n        bool io_ok = true;\n        for (unsigned int p = 0U; p &lt; COILS; ++p)\n        {\n            if (gpio_set_level(coil_pins[a][p], (uint32_t)((sequence[m-&gt;phase] &gt;&gt; p) &amp; 1U)) != ESP_OK)\n            { io_ok = false; }\n        }\n        if (!io_ok) { m-&gt;io_fault = true; m-&gt;active = false; continue; }\n        m-&gt;steps += m-&gt;direction;\n        ++m-&gt;emitted;\n        --m-&gt;remaining;\n        if (m-&gt;remaining == 0U) { m-&gt;active = false; }\n        const uint32_t ramp_steps = (START_US &gt; m-&gt;cruise_us) ? (START_US - m-&gt;cruise_us) / RAMP_US : 0U;\n        if ((m-&gt;remaining &lt;= ramp_steps) &amp;&amp; (m-&gt;interval_us &lt; START_US)) { m-&gt;interval_us += RAMP_US; }\n        else if (m-&gt;interval_us &gt; m-&gt;cruise_us)\n        { m-&gt;interval_us = (m-&gt;interval_us - m-&gt;cruise_us &gt; RAMP_US) ? m-&gt;interval_us - RAMP_US : m-&gt;cruise_us; }\n    }\n    portEXIT_CRITICAL_ISR(&amp;lock);\n    return false;\n}\n\n/* External pull-ups define HIGH even when a normally closed cable is disconnected. */\nstatic void input_task(void *argument)\n{\n    (void)argument;\n    for (;;)\n    {\n        const int64_t now_us = esp_timer_get_time();\n        portENTER_CRITICAL(&amp;lock);\n        for (unsigned int a = 0U; a &lt; AXES; ++a)\n        {\n            axis_state_t *m = &amp;axes[a];\n            const bool raw = gpio_get_level(limit_pins[a]) != 0;\n            m-&gt;raw = raw;\n            if (raw != m-&gt;candidate) { m-&gt;candidate = raw; m-&gt;changed_us = now_us; }\n            if (now_us - m-&gt;changed_us &gt;= DEBOUNCE_US) { m-&gt;stable = raw; }\n        }\n        portEXIT_CRITICAL(&amp;lock);\n        vTaskDelay(1U);\n    }\n}\n\n/* Called only by control, after revoking ISR activity before changing coil levels. */\nstatic bool coils_off(unsigned int a)\n{\n    bool ok = true;\n    for (unsigned int p = 0U; p &lt; COILS; ++p)\n    { if (gpio_set_level(coil_pins[a][p], 0U) != ESP_OK) { ok = false; } }\n    return ok;\n}\n\n/* All faults invalidate reference; recovery is a fresh explicit home command. */\nstatic void stop_all(const char *error)\n{\n    portENTER_CRITICAL(&amp;lock);\n    for (unsigned int a = 0U; a &lt; AXES; ++a) { axes[a].active = false; }\n    homing = false;\n    referenced = false;\n    state_name = \&quot;STOPPED\&quot;;\n    (void)snprintf(last_error, sizeof(last_error), \&quot;%s\&quot;, error);\n    portEXIT_CRITICAL(&amp;lock);\n    bool ok = true;\n    for (unsigned int a = 0U; a &lt; AXES; ++a) { if (!coils_off(a)) { ok = false; } }\n    ESP_LOGW(TAG, \&quot;STOPPED: %s%s\&quot;, error, ok ? \&quot;\&quot; : \&quot; GPIO_OFF_FAILED\&quot;);\n}\n\n/* Values are checked before any conversion to a bounded step budget. */\nstatic bool config_valid(const saved_config_t *s)\n{\n    if (s-&gt;version != SETTINGS_VERSION) { return false; }\n    for (unsigned int a = 0U; a &lt; AXES; ++a)\n    {\n        const axis_config_t *c = &amp;s-&gt;axis[a];\n        if (!isfinite(c-&gt;steps_mm) || c-&gt;steps_mm &lt; 1.0 || c-&gt;steps_mm &gt; MAX_STEPS_MM ||\n            !isfinite(c-&gt;low_mm) || !isfinite(c-&gt;high_mm) || c-&gt;low_mm &lt; (a == 0U ? 0.0 : 40.0) ||\n            c-&gt;high_mm &gt; (a == 0U ? 60.0 : 90.0) || c-&gt;low_mm &gt;= c-&gt;high_mm ||\n            c-&gt;interval_us &lt; FASTEST_US || c-&gt;interval_us &gt; MAX_INTERVAL_US || c-&gt;inverted &gt; 1U) { return false; }\n    }\n    return true;\n}\n\n/* No partition erasure on NVS errors: unrelated settings and credentials survive. */\nstatic bool load_settings(void)\n{\n    settings = (saved_config_t){.version = SETTINGS_VERSION, .axis = {\n        {.steps_mm=90.1,.low_mm=0.0,.high_mm=60.0,.interval_us=1000U},\n        {.steps_mm=36.0,.low_mm=40.0,.high_mm=90.0,.interval_us=1000U}}};\n    if (nvs_flash_init() != ESP_OK) { return false; }\n    nvs_handle_t nvs;\n    if (nvs_open(\&quot;motion\&quot;, NVS_READWRITE, &amp;nvs) != ESP_OK) { return false; }\n    saved_config_t candidate;\n    size_t size = sizeof(candidate);\n    const esp_err_t err = nvs_get_blob(nvs, \&quot;axes_v1\&quot;, &amp;candidate, &amp;size);\n    bool ok = true;\n    if (err == ESP_ERR_NVS_NOT_FOUND)\n    { ok = nvs_set_blob(nvs, \&quot;axes_v1\&quot;, &amp;settings, sizeof(settings)) == ESP_OK; if (ok) { ok = nvs_commit(nvs) == ESP_OK; } }\n    else if (err == ESP_OK &amp;&amp; size == sizeof(candidate) &amp;&amp; config_valid(&amp;candidate)) { settings = candidate; }\n    else { ok = false; }\n    nvs_close(nvs);\n    return ok;\n}\n\n/* Commit before publishing settings so a failed write cannot change live calibration. */\nstatic bool save_settings(const saved_config_t *next)\n{\n    nvs_handle_t nvs;\n    if (!config_valid(next) || nvs_open(\&quot;motion\&quot;, NVS_READWRITE, &amp;nvs) != ESP_OK) { return false; }\n    bool ok = nvs_set_blob(nvs, \&quot;axes_v1\&quot;, next, sizeof(*next)) == ESP_OK;\n    if (ok) { ok = nvs_commit(nvs) == ESP_OK; }\n    nvs_close(nvs);\n    if (ok) { portENTER_CRITICAL(&amp;lock); settings = *next; referenced = false; portEXIT_CRITICAL(&amp;lock); }\n    return ok;\n}\n\n/* Relative moves remain bounded even before an absolute reference exists. */\nstatic bool arm_move(unsigned int a, double mm, bool slow)\n{\n    const double magnitude = fabs(mm) * settings.axis[a].steps_mm;\n    if (!isfinite(magnitude) || magnitude &lt; 0.5 || magnitude &gt; 2000000.0) { return false; }\n    const uint32_t count = (uint32_t)llround(magnitude);\n    portENTER_CRITICAL(&amp;lock);\n    axis_state_t *m = &amp;axes[a];\n    const bool blocked = m-&gt;active || ((mm &gt; 0.0) &amp;&amp; gpio_get_level(limit_pins[a]) != 0);\n    if (!blocked)\n    {\n        m-&gt;direction = mm &gt; 0.0 ? 1 : -1;\n        m-&gt;remaining = count;\n        m-&gt;emitted = 0U;\n        m-&gt;elapsed_us = 0U;\n        m-&gt;hit_limit = false;\n        m-&gt;io_fault = false;\n        m-&gt;cruise_us = slow ? SLOW_HOME_US : settings.axis[a].interval_us;\n        if (m-&gt;cruise_us &lt; settings.axis[a].interval_us) { m-&gt;cruise_us = settings.axis[a].interval_us; }\n        m-&gt;interval_us = m-&gt;cruise_us &gt; START_US ? m-&gt;cruise_us : START_US;\n        m-&gt;active = true;\n    }\n    portEXIT_CRITICAL(&amp;lock);\n    return !blocked;\n}\n\n/* Start each axis with release when already HIGH; reference seeking always runs slowly. */\nstatic void start_home_axis(void)\n{\n    const unsigned int a = home_axis;\n    const bool high = gpio_get_level(limit_pins[a]) != 0;\n    home_phase = high ? HOME_RELEASE : HOME_SEEK;\n    const double distance = high ? -JOG_MAX_MM : TRAVEL_FACTOR * (settings.axis[a].high_mm - settings.axis[a].low_mm);\n    const double duration_us = fabs(distance) * settings.axis[a].steps_mm * (double)MAX_INTERVAL_US;\n    home_deadline_us = esp_timer_get_time() + (int64_t)duration_us + INT64_C(1000000);\n    if (!arm_move(a, distance, true)) { stop_all(\&quot;HOME_START_FAILED\&quot;); }\n}\n\n/* Non-blocking homing sequence; ISR limit events are qualified without further positive steps. */\nstatic void advance_home(void)\n{\n    axis_state_t m;\n    portENTER_CRITICAL(&amp;lock); m = axes[home_axis]; portEXIT_CRITICAL(&amp;lock);\n    if (esp_timer_get_time() &gt; home_deadline_us) { stop_all(\&quot;HOME_TIMEOUT\&quot;); return; }\n    if (m.io_fault) { stop_all(\&quot;GPIO_STEP_FAILED\&quot;); return; }\n    if (home_phase == HOME_RELEASE)\n    {\n        if (!m.raw &amp;&amp; !m.stable)\n        {\n            portENTER_CRITICAL(&amp;lock); axes[home_axis].active = false; portEXIT_CRITICAL(&amp;lock);\n            home_phase = HOME_SEEK;\n            const double travel = TRAVEL_FACTOR * (settings.axis[home_axis].high_mm - settings.axis[home_axis].low_mm);\n            home_deadline_us = esp_timer_get_time() + (int64_t)(travel * settings.axis[home_axis].steps_mm * (double)MAX_INTERVAL_US) + INT64_C(1000000);\n            if (!arm_move(home_axis, travel, true)) { stop_all(\&quot;HOME_REAPPROACH_BLOCKED\&quot;); }\n        }\n        else if (!m.active) { stop_all(\&quot;HOME_SWITCH_NOT_RELEASED_WITHIN_5MM\&quot;); }\n    }\n    else if (home_phase == HOME_SEEK)\n    {\n        if (m.hit_limit) { home_phase = HOME_QUALIFY; }\n        else if (!m.active) { stop_all(\&quot;HOME_SWITCH_NOT_REACHED_1.3_TRAVEL\&quot;); }\n    }\n    else if (home_phase == HOME_QUALIFY)\n    {\n        if (!m.raw) { stop_all(\&quot;HOME_SWITCH_UNSTABLE\&quot;); }\n        else if (m.stable)\n        {\n            portENTER_CRITICAL(&amp;lock);\n            axes[home_axis].steps = (int32_t)llround(settings.axis[home_axis].high_mm * settings.axis[home_axis].steps_mm);\n            axes[home_axis].hit_limit = false;\n            portEXIT_CRITICAL(&amp;lock);\n            if (!coils_off(home_axis)) { stop_all(\&quot;GPIO_OFF_FAILED\&quot;); return; }\n            if (home_axis == 0U) { home_axis = 1U; start_home_axis(); }\n            else\n            {\n                portENTER_CRITICAL(&amp;lock); homing = false; referenced = true; state_name = \&quot;IDLE\&quot;; portEXIT_CRITICAL(&amp;lock);\n                ESP_LOGI(TAG, \&quot;HOMED lift then jaw (turntable unchanged)\&quot;);\n            }\n        }\n    }\n    else { stop_all(\&quot;INVALID_HOME_PHASE\&quot;); }\n}\n\n/* Strict parsing rejects trailing tokens, NaN, infinity and partial numbers. */\nstatic void dispatch(const char *line)\n{\n    char verb[16] = {0}; char axis[16] = {0}; char extra;\n    double value = 0.0;\n    bool active;\n    portENTER_CRITICAL(&amp;lock); active = axes[0].active || axes[1].active; portEXIT_CRITICAL(&amp;lock);\n    if (strcmp(line, \&quot;stop\&quot;) == 0) { stop_all(\&quot;USER_STOP\&quot;); return; }\n    if (strcmp(line, \&quot;limits\&quot;) == 0)\n    {\n        for (unsigned int a = 0U; a &lt; AXES; ++a)\n        { ESP_LOGI(TAG, \&quot;%s min=%.3f max=%.3f steps/mm=%.4f invert=%lu interval_us=%lu\&quot;, a == 0U ? \&quot;lift\&quot; : \&quot;jaw\&quot;, settings.axis[a].low_mm, settings.axis[a].high_mm, settings.axis[a].steps_mm, (unsigned long)settings.axis[a].inverted, (unsigned long)settings.axis[a].interval_us); }\n        return;\n    }\n    if (strcmp(line, \&quot;home\&quot;) == 0)\n    {\n        if (active || homing) { ESP_LOGW(TAG,\&quot;BUSY\&quot;); return; }\n        portENTER_CRITICAL(&amp;lock); referenced = false; homing = true; state_name = \&quot;HOMING\&quot;; last_error[0] = &#39;\\0&#39;; portEXIT_CRITICAL(&amp;lock);\n        home_axis = 0U; start_home_axis(); return;\n    }\n    if (homing) { ESP_LOGW(TAG,\&quot;BUSY HOMING\&quot;); return; }\n    const int fields = sscanf(line, \&quot;%15s %15s %lf %c\&quot;, verb, axis, &amp;value, &amp;extra);\n    const bool is_lift = strcmp(axis,\&quot;lift\&quot;) == 0;\n    const bool is_jaw = strcmp(axis,\&quot;jaw\&quot;) == 0;\n    const unsigned int a = is_lift ? 0U : 1U;\n    if ((strcmp(verb,\&quot;invert\&quot;) == 0 &amp;&amp; fields == 2) || (strcmp(verb,\&quot;cal\&quot;) == 0 &amp;&amp; fields == 3))\n    {\n        if ((!is_lift &amp;&amp; !is_jaw) || active) { ESP_LOGW(TAG,\&quot;BAD_ARG or BUSY\&quot;); return; }\n        saved_config_t next = settings;\n        if (strcmp(verb,\&quot;invert\&quot;) == 0) { next.axis[a].inverted ^= 1U; }\n        else { next.axis[a].steps_mm = value; }\n        if (!save_settings(&amp;next)) { ESP_LOGE(TAG,\&quot;SETTINGS_INVALID_OR_COMMIT_FAILED\&quot;); return; }\n        stop_all(\&quot;SETTINGS_SAVED_REHOME_REQUIRED\&quot;); return;\n    }\n    if (strcmp(verb,\&quot;jog\&quot;) == 0 &amp;&amp; fields == 3 &amp;&amp; (is_lift || is_jaw))\n    {\n        if (!isfinite(value) || fabs(value) &gt; JOG_MAX_MM || value == 0.0) { ESP_LOGW(TAG,\&quot;RANGE jog &lt;=5 mm\&quot;); return; }\n        double position;\n        portENTER_CRITICAL(&amp;lock); position = (double)axes[a].steps / settings.axis[a].steps_mm; portEXIT_CRITICAL(&amp;lock);\n        if (referenced &amp;&amp; (position + value &lt; settings.axis[a].low_mm || position + value &gt; settings.axis[a].high_mm)) { ESP_LOGW(TAG,\&quot;RANGE\&quot;); return; }\n        if (!arm_move(a,value,false)) { ESP_LOGW(TAG,\&quot;BUSY_OR_LIMIT_OR_SUBSTEP\&quot;); return; }\n        portENTER_CRITICAL(&amp;lock); state_name = a == 0U ? \&quot;LIFT\&quot; : \&quot;JAW_MOVE\&quot;; portEXIT_CRITICAL(&amp;lock);\n        return;\n    }\n    if (sscanf(line,\&quot;%15s %lf %c\&quot;,verb,&amp;value,&amp;extra) == 2 &amp;&amp; (strcmp(verb,\&quot;lift\&quot;) == 0 || strcmp(verb,\&quot;jaw\&quot;) == 0))\n    {\n        const unsigned int index = strcmp(verb,\&quot;lift\&quot;) == 0 ? 0U : 1U;\n        if (!referenced) { ESP_LOGW(TAG,\&quot;NOT_HOMED\&quot;); return; }\n        if (!isfinite(value) || value &lt; settings.axis[index].low_mm || value &gt; settings.axis[index].high_mm) { ESP_LOGW(TAG,\&quot;RANGE\&quot;); return; }\n        double current;\n        portENTER_CRITICAL(&amp;lock); current = (double)axes[index].steps / settings.axis[index].steps_mm; portEXIT_CRITICAL(&amp;lock);\n        if (fabs(value-current)*settings.axis[index].steps_mm &lt; 0.5) { ESP_LOGI(TAG,\&quot;DONE already at target\&quot;); return; }\n        if (!arm_move(index,value-current,false)) { ESP_LOGW(TAG,\&quot;BUSY_OR_LIMIT\&quot;); return; }\n        portENTER_CRITICAL(&amp;lock); state_name = index == 0U ? \&quot;LIFT\&quot; : \&quot;JAW_MOVE\&quot;; portEXIT_CRITICAL(&amp;lock);\n        return;\n    }\n    ESP_LOGW(TAG,\&quot;BAD_ARG motion command\&quot;);\n}\n\n/* Stop notification bypasses the normal command queue and prevents stale queued moves restarting. */\nstatic void control_loop(void *argument)\n{\n    (void)argument;\n    char line[COMMAND_BYTES];\n    bool was_active[AXES] = {false,false};\n    for (;;)\n    {\n        if (ulTaskNotifyTake(pdTRUE,0U) != 0U)\n        {\n            stop_all(\&quot;USER_STOP\&quot;);\n            if (xQueueReset(commands) != pdPASS) { ESP_LOGE(TAG,\&quot;COMMAND_RESET_FAILED\&quot;); }\n        }\n        else if (xQueueReceive(commands,line,0U) == pdTRUE) { dispatch(line); }\n        if (homing) { advance_home(); }\n        else\n        {\n            bool any_active = false;\n            for (unsigned int a = 0U; a &lt; AXES; ++a)\n            {\n                axis_state_t m;\n                portENTER_CRITICAL(&amp;lock); m = axes[a]; portEXIT_CRITICAL(&amp;lock);\n                any_active = any_active || m.active;\n                if (m.io_fault || m.hit_limit)\n                {\n                    portENTER_CRITICAL(&amp;lock); axes[a].hit_limit = false; axes[a].io_fault = false; portEXIT_CRITICAL(&amp;lock);\n                    stop_all(m.io_fault ? \&quot;GPIO_STEP_FAILED\&quot; : \&quot;LIMIT_HIGH\&quot;);\n                }\n                if (was_active[a] &amp;&amp; !m.active)\n                { if (!coils_off(a)) { stop_all(\&quot;GPIO_OFF_FAILED\&quot;); } ESP_LOGI(TAG,\&quot;DONE %s\&quot;,a == 0U ? \&quot;lift\&quot; : \&quot;jaw\&quot;); }\n                was_active[a] = m.active;\n            }\n            if (!any_active &amp;&amp; referenced) { portENTER_CRITICAL(&amp;lock); state_name = \&quot;IDLE\&quot;; portEXIT_CRITICAL(&amp;lock); }\n        }\n        vTaskDelay(1U);\n    }\n}\n\nbool motion_command(const char *line)\n{\n    if (!ready || line == NULL || strlen(line) &gt;= COMMAND_BYTES) { return false; }\n    if (strcmp(line,\&quot;stop\&quot;) == 0) { xTaskNotifyGive(control_task); return true; }\n    char command[COMMAND_BYTES] = {0};\n    (void)snprintf(command,sizeof(command),\&quot;%s\&quot;,line);\n    return xQueueSend(commands,command,0U) == pdTRUE;\n}\n\nvoid motion_status(char *output, size_t capacity)\n{\n    if (output == NULL || capacity == 0U) { return; }\n    axis_state_t snapshot[AXES];\n    double lift_mm; double jaw_mm; bool known; const char *state; char error[sizeof(last_error)];\n    portENTER_CRITICAL(&amp;lock);\n    memcpy(snapshot,axes,sizeof(snapshot));\n    lift_mm = (double)snapshot[0].steps / settings.axis[0].steps_mm;\n    jaw_mm = (double)snapshot[1].steps / settings.axis[1].steps_mm;\n    known = referenced; state = state_name; memcpy(error,last_error,sizeof(error));\n    portEXIT_CRITICAL(&amp;lock);\n    (void)snprintf(output,capacity,\&quot;state=%s lift_mm=%.3f jaw_mm=%.3f reference=%s lim_lift=%d lim_jaw=%d raw_lift=%d raw_jaw=%d error=%s\\r\\n\&quot;,state,lift_mm,jaw_mm,known ? \&quot;absolute\&quot; : \&quot;relative_unhomed\&quot;,snapshot[0].stable,snapshot[1].stable,snapshot[0].raw,snapshot[1].raw,error);\n}\n\nbool motion_init(void)\n{\n    if (ready) { return true; }\n    if (!load_settings()) { ESP_LOGE(TAG,\&quot;NVS settings invalid/unavailable; motion disabled\&quot;); return false; }\n    const gpio_config_t inputs = {.pin_bit_mask=(UINT64_C(1)&lt;&lt;APP_LIFT_LIMIT_GPIO)|(UINT64_C(1)&lt;&lt;APP_JAW_LIMIT_GPIO),.mode=GPIO_MODE_INPUT,.pull_up_en=GPIO_PULLUP_DISABLE,.pull_down_en=GPIO_PULLDOWN_DISABLE,.intr_type=GPIO_INTR_DISABLE};\n    if (gpio_config(&amp;inputs) != ESP_OK) { return false; }\n    for (unsigned int a = 0U; a &lt; AXES; ++a)\n    { axes[a].raw = gpio_get_level(limit_pins[a]) != 0; axes[a].stable = axes[a].raw; axes[a].candidate = axes[a].raw; axes[a].changed_us = esp_timer_get_time(); }\n    commands = xQueueCreate(COMMAND_DEPTH,COMMAND_BYTES);\n    if (commands == NULL) { return false; }\n    const gptimer_config_t config = {.clk_src=GPTIMER_CLK_SRC_DEFAULT,.direction=GPTIMER_COUNT_UP,.resolution_hz=1000000U};\n    const gptimer_event_callbacks_t callbacks = {.on_alarm=step_tick};\n    const gptimer_alarm_config_t alarm = {.alarm_count=TIMER_TICK_US,.reload_count=0U,.flags.auto_reload_on_alarm=true};\n    if (gptimer_new_timer(&amp;config,&amp;timer) != ESP_OK || gptimer_register_event_callbacks(timer,&amp;callbacks,NULL) != ESP_OK || gptimer_set_alarm_action(timer,&amp;alarm) != ESP_OK || gptimer_enable(timer) != ESP_OK || gptimer_start(timer) != ESP_OK) { return false; }\n    if (xTaskCreate(input_task,\&quot;limits\&quot;,INPUT_STACK_BYTES,NULL,TASK_PRIORITY,NULL) != pdPASS) { return false; }\n    if (xTaskCreate(control_loop,\&quot;control\&quot;,CONTROL_STACK_BYTES,NULL,TASK_PRIORITY,&amp;control_task) != pdPASS) { return false; }\n    ready = true;\n    return true;\n}\n&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (0 chunks)</summary>
+        
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>update_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/services/control.c&quot;,
+  &quot;old_str&quot;: &quot;#include \&quot;board_port.h\&quot;&quot;,
+  &quot;replacement&quot;: &quot;#include \&quot;board_port.h\&quot;\n#include \&quot;motion.h\&quot;&quot;,
+  &quot;multiple&quot;: false,
+  &quot;edits&quot;: &quot;&quot;
+}</code></pre>
+        </details>
+
+        <details class="tool-call">
+          <summary>🔧 <strong>update_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/main/CMakeLists.txt&quot;,
+  &quot;old_str&quot;: &quot;&quot;,
+  &quot;replacement&quot;: &quot;&quot;,
+  &quot;multiple&quot;: false,
+  &quot;edits&quot;: &quot;[{\&quot;old_str\&quot;:\&quot;\\\&quot;../firmware/platforms/esp32/board_port.c\\\&quot;\&quot;,\&quot;replacement\&quot;:\&quot;\\\&quot;../firmware/platforms/esp32/board_port.c\\\&quot;\\n         \\\&quot;../firmware/platforms/esp32/motion_port.c\\\&quot;\&quot;},{\&quot;old_str\&quot;:\&quot;PRIV_REQUIRES esp_driver_gpio\&quot;,\&quot;replacement\&quot;:\&quot;PRIV_REQUIRES esp_driver_gptimer nvs_flash esp_driver_gpio\&quot;}]&quot;
+}</code></pre>
+        </details>
+
+        <details class="tool-call">
+          <summary>🔧 <strong>update_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/platforms/esp32/board_port.c&quot;,
+  &quot;old_str&quot;: &quot;&quot;,
+  &quot;replacement&quot;: &quot;&quot;,
+  &quot;multiple&quot;: false,
+  &quot;edits&quot;: &quot;[{\&quot;old_str\&quot;:\&quot;#include \\\&quot;board_port.h\\\&quot;\&quot;,\&quot;replacement\&quot;:\&quot;#include \\\&quot;board_port.h\\\&quot;\\n#include \\\&quot;motion.h\\\&quot;\&quot;},{\&quot;old_str\&quot;:\&quot;    char output[APP_STATUS_BUFFER_BYTES];\&quot;,\&quot;replacement\&quot;:\&quot;    char motion_output[APP_STATUS_BUFFER_BYTES];\\n    motion_status(motion_output, sizeof(motion_output));\\n    console_write(motion_output);\\n    char output[APP_STATUS_BUFFER_BYTES];\&quot;},{\&quot;old_str\&quot;:\&quot;\\\&quot;state=STOPPED uptime_ms=\&quot;,\&quot;replacement\&quot;:\&quot;\\\&quot;uptime_ms=\&quot;},{\&quot;old_str\&quot;:\&quot;help | status | reboot | quiet (toggle periodic status)\&quot;,\&quot;replacement\&quot;:\&quot;home | jog lift|jaw &lt;mm&gt; | lift &lt;mm&gt; | jaw &lt;mm&gt; | stop | invert lift|jaw | cal lift|jaw &lt;steps_per_mm&gt; | limits | status | reboot | quiet\&quot;},{\&quot;old_str\&quot;:\&quot;        console_write(\\\&quot;Unknown command or arguments; type help\\\\r\\\\n\\\&quot;);\&quot;,\&quot;replacement\&quot;:\&quot;        console_write(motion_command(line) ? \\\&quot;queued\\\\r\\\\n\\\&quot; : \\\&quot;motion queue unavailable/full\\\\r\\\\n\\\&quot;);\&quot;},{\&quot;old_str\&quot;:\&quot;GripSense skeleton STOPPED; no motion or sensors. Type help\&quot;,\&quot;replacement\&quot;:\&quot;GripSense STOPPED; explicit home or &lt;=5 mm jog only. Type help\&quot;}]&quot;
+}</code></pre>
+        </details>
+
+        <details class="tool-call">
+          <summary>🔧 <strong>update_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/platforms/esp32/motion_port.c&quot;,
+  &quot;old_str&quot;: &quot;&quot;,
+  &quot;replacement&quot;: &quot;&quot;,
+  &quot;multiple&quot;: false,
+  &quot;edits&quot;: &quot;[{\&quot;old_str\&quot;:\&quot;static bool faulted;\\n\&quot;,\&quot;replacement\&quot;:\&quot;\&quot;},{\&quot;old_str\&quot;:\&quot;    const bool blocked = m-&gt;active || ((mm &gt; 0.0) &amp;&amp; gpio_get_level(limit_pins[a]) != 0);\&quot;,\&quot;replacement\&quot;:\&quot;    const int64_t endpoint = (int64_t)m-&gt;steps + (mm &gt; 0.0 ? (int64_t)count : -(int64_t)count);\\n    const bool blocked = m-&gt;active || endpoint &lt; INT32_MIN || endpoint &gt; INT32_MAX || ((mm &gt; 0.0) &amp;&amp; gpio_get_level(limit_pins[a]) != 0);\&quot;},{\&quot;old_str\&quot;:\&quot;                if (was_active[a] &amp;&amp; !m.active)\\n                { if (!coils_off(a)) { stop_all(\\\&quot;GPIO_OFF_FAILED\\\&quot;); } ESP_LOGI(TAG,\\\&quot;DONE %s\\\&quot;,a == 0U ? \\\&quot;lift\\\&quot; : \\\&quot;jaw\\\&quot;); }\&quot;,\&quot;replacement\&quot;:\&quot;                if (!m.active)\\n                {\\n                    if (!coils_off(a)) { stop_all(\\\&quot;GPIO_OFF_FAILED\\\&quot;); }\\n                    if (was_active[a]) { ESP_LOGI(TAG,\\\&quot;DONE %s\\\&quot;,a == 0U ? \\\&quot;lift\\\&quot; : \\\&quot;jaw\\\&quot;); }\\n                }\&quot;}]&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (1 chunk)</summary>
+        
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\control.c (L6–6)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;#include &quot;motion.h&quot;</div></div>
+          <div class="diff-note">
+            <div class="diff-note-label">Note to the model</div>
+            <div class="diff-note-body">The edited lines now read:
+   4 | #include &quot;control.h&quot;
+   5 | #include &quot;board_port.h&quot;
+   6 | #include &quot;motion.h&quot;
+   7 | bool control_start_stopped(void)
+   8 | {</div>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (2 chunks)</summary>
+        
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\main\CMakeLists.txt (L6–6)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;         &quot;../firmware/platforms/esp32/motion_port.c&quot;</div></div>
+          <div class="diff-note">
+            <div class="diff-note-label">Note to the model</div>
+            <div class="diff-note-body">The edited lines now read:
+   4 |          &quot;../firmware/services/console.c&quot;
+   5 |          &quot;../firmware/platforms/esp32/board_port.c&quot;
+   6 |          &quot;../firmware/platforms/esp32/motion_port.c&quot;
+   7 |     INCLUDE_DIRS &quot;.&quot; &quot;../firmware/services&quot; &quot;../firmware/interfaces&quot;
+   8 |                  &quot;../firmware/configs&quot; &quot;../firmware/bsp&quot;
+   9 |     PRIV_REQUIRES esp_driver_gptimer nvs_flash esp_driver_gpio esp_driver_usb_serial_jtag esp_timer esp_system freertos esp_http_server)
+  10 | target_compile_options(${COMPONENT_LIB} PRIVATE
+  11 |     -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wundef -Wformat=2)</div>
+          </div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\main\CMakeLists.txt (L8–9)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp;    PRIV_REQUIRES esp_driver_gpio esp_driver_usb_serial_jtag esp_timer esp_system freertos esp_http_server)</div><div class="diff-add">+&nbsp;    PRIV_REQUIRES esp_driver_gptimer nvs_flash esp_driver_gpio esp_driver_usb_serial_jtag esp_timer esp_system freertos esp_http_server)</div></div>
+        </div>
+      </details>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (3 chunks)</summary>
+        
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\motion_port.c (L77–78)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp;static bool faulted;</div></div>
+          <div class="diff-note">
+            <div class="diff-note-label">Note to the model</div>
+            <div class="diff-note-body">The edited lines now read:
+  75 | static bool referenced;
+  76 | static bool homing;
+  77 | static unsigned int home_axis;
+  78 | static home_phase_t home_phase;
+...
+ 226 |     portENTER_CRITICAL(&amp;lock);
+ 227 |     axis_state_t *m = &amp;axes[a];
+ 228 |     const int64_t endpoint = (int64_t)m-&gt;steps + (mm &gt; 0.0 ? (int64_t)count : -(int64_t)count);
+ 229 |     const bool blocked = m-&gt;active || endpoint &lt; INT32_MIN || endpoint &gt; INT32_MAX || ((mm &gt; 0.0) &amp;&amp; gpio_get_level(limit_pins[a]) != 0);
+ 230 |     if (!blocked)
+ 231 |     {
+...
+ 389 |                     stop_all(m.io_fault ? &quot;GPIO_STEP_FAILED&quot; : &quot;LIMIT_HIGH&quot;);
+ 390 |                 }
+ 391 |                 if (!m.active)
+ 392 |                 {
+ 393 |                     if (!coils_off(a)) { stop_all(&quot;GPIO_OFF_FAILED&quot;); }
+... (2 more lines changed, lines 394-395)</div>
+          </div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\motion_port.c (L229–230)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp;    const bool blocked = m-&gt;active || ((mm &gt; 0.0) &amp;&amp; gpio_get_level(limit_pins[a]) != 0);</div><div class="diff-add">+&nbsp;    const int64_t endpoint = (int64_t)m-&gt;steps + (mm &gt; 0.0 ? (int64_t)count : -(int64_t)count);</div><div class="diff-add">+&nbsp;    const bool blocked = m-&gt;active || endpoint &lt; INT32_MIN || endpoint &gt; INT32_MAX || ((mm &gt; 0.0) &amp;&amp; gpio_get_level(limit_pins[a]) != 0);</div></div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\motion_port.c (L391–393)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp;                if (was_active[a] &amp;&amp; !m.active)</div><div class="diff-remove">-&nbsp;                { if (!coils_off(a)) { stop_all(&quot;GPIO_OFF_FAILED&quot;); } ESP_LOGI(TAG,&quot;DONE %s&quot;,a == 0U ? &quot;lift&quot; : &quot;jaw&quot;); }</div><div class="diff-add">+&nbsp;                if (!m.active)</div><div class="diff-add">+&nbsp;                {</div><div class="diff-add">+&nbsp;                    if (!coils_off(a)) { stop_all(&quot;GPIO_OFF_FAILED&quot;); }</div><div class="diff-add">+&nbsp;                    if (was_active[a]) { ESP_LOGI(TAG,&quot;DONE %s&quot;,a == 0U ? &quot;lift&quot; : &quot;jaw&quot;); }</div><div class="diff-add">+&nbsp;                }</div></div>
+        </div>
+      </details>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (6 chunks)</summary>
+        
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\board_port.c (L5–5)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;#include &quot;motion.h&quot;</div></div>
+          <div class="diff-note">
+            <div class="diff-note-label">Note to the model</div>
+            <div class="diff-note-body">The edited lines now read:
+   3 |  */
+   4 | #include &quot;board_port.h&quot;
+   5 | #include &quot;motion.h&quot;
+   6 | #include &lt;inttypes.h&gt;
+   7 | #include &lt;stddef.h&gt;
+...
+  90 | static void print_status(esp_reset_reason_t reason)
+  91 | {
+  92 |     char motion_output[APP_STATUS_BUFFER_BYTES];
+  93 |     motion_status(motion_output, sizeof(motion_output));
+  94 |     console_write(motion_output);
+  95 |     char output[APP_STATUS_BUFFER_BYTES];
+  96 |     const int length = snprintf(output, sizeof(output),
+  97 |         &quot;uptime_ms=%&quot; PRId64 &quot; free_heap_bytes=%&quot; PRIu32
+  98 |         &quot; reset=%s(%d) sensors=unavailable network=disabled\r\n&quot;,
+  99 |         esp_timer_get_time() / INT64_C(1000), esp_get_free_heap_size(),
+... (3 more lines changed, lines 112-153)</div>
+          </div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\board_port.c (L91–91)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;    char motion_output[APP_STATUS_BUFFER_BYTES];</div><div class="diff-add">+&nbsp;    motion_status(motion_output, sizeof(motion_output));</div><div class="diff-add">+&nbsp;    console_write(motion_output);</div></div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\board_port.c (L93–94)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp;        &quot;state=STOPPED uptime_ms=%&quot; PRId64 &quot; free_heap_bytes=%&quot; PRIu32</div><div class="diff-add">+&nbsp;        &quot;uptime_ms=%&quot; PRId64 &quot; free_heap_bytes=%&quot; PRIu32</div></div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\board_port.c (L108–109)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp;        console_write(&quot;help | status | reboot | quiet (toggle periodic status)\r\n&quot;);</div><div class="diff-add">+&nbsp;        console_write(&quot;home | jog lift|jaw &lt;mm&gt; | lift &lt;mm&gt; | jaw &lt;mm&gt; | stop | invert lift|jaw | cal lift|jaw &lt;steps_per_mm&gt; | limits | status | reboot | quiet\r\n&quot;);</div></div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\board_port.c (L126–127)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp;        console_write(&quot;Unknown command or arguments; type help\r\n&quot;);</div><div class="diff-add">+&nbsp;        console_write(motion_command(line) ? &quot;queued\r\n&quot; : &quot;motion queue unavailable/full\r\n&quot;);</div></div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\board_port.c (L149–150)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp;    console_write(&quot;GripSense skeleton STOPPED; no motion or sensors. Type help\r\n&quot;);</div><div class="diff-add">+&nbsp;    console_write(&quot;GripSense STOPPED; explicit home or &lt;=5 mm jog only. Type help\r\n&quot;);</div></div>
+        </div>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>update_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/services/control.c&quot;,
+  &quot;old_str&quot;: &quot;return board_outputs_inhibit();&quot;,
+  &quot;replacement&quot;: &quot;return board_outputs_inhibit() &amp;&amp; motion_init();&quot;,
+  &quot;multiple&quot;: false,
+  &quot;edits&quot;: &quot;&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (1 chunk)</summary>
+        
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\control.c (L9–10)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp;    return board_outputs_inhibit();</div><div class="diff-add">+&nbsp;    return board_outputs_inhibit() &amp;&amp; motion_init();</div></div>
+          <div class="diff-note">
+            <div class="diff-note-label">Note to the model</div>
+            <div class="diff-note-body">The edited lines now read:
+   7 | bool control_start_stopped(void)
+   8 | {
+   9 |     return board_outputs_inhibit() &amp;&amp; motion_init();
+  10 | }</div>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>mcu_build</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;operation&quot;: &quot;build&quot;,
+  &quot;project_path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense&quot;,
+  &quot;target&quot;: &quot;esp32c5&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>✓ Built successfully in 85.9s
+Suggested next steps:
+- esp32_device (Flash the built firmware to device)</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>update_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/platforms/esp32/motion_port.c&quot;,
+  &quot;old_str&quot;: &quot;    const bool blocked = m-&gt;active || endpoint &lt; INT32_MIN || endpoint &gt; INT32_MAX || ((mm &gt; 0.0) &amp;&amp; gpio_get_level(limit_pins[a]) != 0);&quot;,
+  &quot;replacement&quot;: &quot;    const bool outside_travel = referenced &amp;&amp; ((double)endpoint / settings.axis[a].steps_mm &lt; settings.axis[a].low_mm - 0.5 / settings.axis[a].steps_mm || (double)endpoint / settings.axis[a].steps_mm &gt; settings.axis[a].high_mm + 0.5 / settings.axis[a].steps_mm);\n    const bool blocked = m-&gt;active || outside_travel || endpoint &lt; INT32_MIN || endpoint &gt; INT32_MAX || ((mm &gt; 0.0) &amp;&amp; gpio_get_level(limit_pins[a]) != 0);&quot;,
+  &quot;multiple&quot;: false,
+  &quot;edits&quot;: &quot;&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (1 chunk)</summary>
+        
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\motion_port.c (L229–230)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp;    const bool blocked = m-&gt;active || endpoint &lt; INT32_MIN || endpoint &gt; INT32_MAX || ((mm &gt; 0.0) &amp;&amp; gpio_get_level(limit_pins[a]) != 0);</div><div class="diff-add">+&nbsp;    const bool outside_travel = referenced &amp;&amp; ((double)endpoint / settings.axis[a].steps_mm &lt; settings.axis[a].low_mm - 0.5 / settings.axis[a].steps_mm || (double)endpoint / settings.axis[a].steps_mm &gt; settings.axis[a].high_mm + 0.5 / settings.axis[a].steps_mm);</div><div class="diff-add">+&nbsp;    const bool blocked = m-&gt;active || outside_travel || endpoint &lt; INT32_MIN || endpoint &gt; INT32_MAX || ((mm &gt; 0.0) &amp;&amp; gpio_get_level(limit_pins[a]) != 0);</div></div>
+          <div class="diff-note">
+            <div class="diff-note-label">Note to the model</div>
+            <div class="diff-note-body">The edited lines now read:
+ 227 |     axis_state_t *m = &amp;axes[a];
+ 228 |     const int64_t endpoint = (int64_t)m-&gt;steps + (mm &gt; 0.0 ? (int64_t)count : -(int64_t)count);
+ 229 |     const bool outside_travel = referenced &amp;&amp; ((double)endpoint / settings.axis[a].steps_mm &lt; settings.axis[a].low_mm - 0.5 / settings.axis[a].steps_mm || (double)endpoint / settings.axis[a].steps_mm  …
+ 230 |     const bool blocked = m-&gt;active || outside_travel || endpoint &lt; INT32_MIN || endpoint &gt; INT32_MAX || ((mm &gt; 0.0) &amp;&amp; gpio_get_level(limit_pins[a]) != 0);
+ 231 |     if (!blocked)
+ 232 |     {</div>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>mcu_check</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;project_path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense&quot;,
+  &quot;files&quot;: &quot;firmware/platforms/esp32/motion_port.c&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>✗ 5 issue(s) found across 1 file(s) (0.8s)
+
+── Error 1/5 (warning) ──
+File: C:/Desktop/FirmGen/Prerequisites/06_ESP-IDF/esp-idf-release-v5.5/components/newlib/platform_include/stdio.h:10:2
+Kind: generic_error
+Message: #include_next is a GCC extension
+Fix: Review the error at C:/Desktop/FirmGen/Prerequisites/06_ESP-IDF/esp-idf-release-v5.5/components/newlib/platform_include/stdio.h:10:2
+── Error 2/5 (warning) ──
+File: C:/Desktop/FirmGen/Prerequisites/06_ESP-IDF/esp-idf-release-v5.5/components/newlib/platform_include/stdio.h:12:5
+Kind: generic_error
+Message: &quot;CONFIG_LIBC_PICOLIBC&quot; is not defined, evaluates to 0 [-Wundef]
+Fix: Review the error at C:/Desktop/FirmGen/Prerequisites/06_ESP-IDF/esp-idf-release-v5.5/components/newlib/platform_include/stdio.h:12:5
+── Error 3/5 (warning) ──
+File: C:/Desktop/FirmGen/Prerequisites/06_ESP-IDF/esp-idf-release-v5.5/components/esp_common/include/esp_compiler.h:19:6
+Kind: generic_error
+Message: &quot;CONFIG_COMPILER_OPTIMIZATION_PERF&quot; is not defined, evaluates to 0 [-Wundef]
+Fix: Review the error at C:/Desktop/FirmGen/Prerequisites/06_ESP-IDF/esp-idf-release-v5.5/components/esp_common/include/esp_compiler.h:19:6
+... and 2 more error(s)
+Suggested next steps:
+- esp32_check (Re-run after fixing the errors above)
+- esp32_build (Run a full build once esp32_check is clean)</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>mcu_build</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;operation&quot;: &quot;build&quot;,
+  &quot;project_path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense&quot;,
+  &quot;target&quot;: &quot;esp32c5&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>✓ Built successfully in 12.4s
+Suggested next steps:
+- esp32_device (Flash the built firmware to device)</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>create_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/docs/overview.md&quot;,
+  &quot;content&quot;: &quot;# GripSense stepper bring-up\n\nTarget: existing ESP32-C5 / ESP-IDF 5.5 project, USB Serial/JTAG console, UART0 unused. This change was compiled, not flashed or hardware validated.\n\n## Hardware\nLift ULN2003 IN1..4: GPIO9/8/4/5. Jaw: GPIO24/23/15/10. NC limit inputs GPIO26/27 use external pull-ups. HIGH blocks positive travel before the timer emits another step. GPIO0 is untouched; servo remains inhibited.\n\n## Implementation\n`motion_port.c` owns a shared 100 us GPTimer scheduler, independent axis countdowns, eight-phase stepping, input debounce task, command queue and sole motor-control task. Normal stepping starts at 1200 us and ramps toward a persisted 1000 us default in 5 us increments, quantized upward to scheduler ticks. Slow homing uses 2400 us. Actual timing needs measurement. The timer interrupt is not configured cache-safe; NVS writes are refused during motion.\n\nDefaults: lift 90.1 steps/mm, 0..60 mm; jaw gap 36 steps/mm, 40..90 mm. Settings are stored together in the versioned `motion/axes_v1` NVS blob. Corrupt settings disable motion without erasing NVS. `invert` and `cal` persist checked changes and invalidate homing. Limits and speed are persisted defaults, not console-editable in this revision. These are commanded step-count positions, not measured mechanical positions.\n\n`home` references lift first, then jaw; turntable is deliberately unchanged. An initially HIGH input requires release within 5 mm, then slow positive approach. Seeking is limited to 1.3 times configured travel and a conservative finite timeout. Interrupted homing or unexpected positive limit invalidates reference and enters STOPPED. No motion occurs automatically after reset. Pre-home jogs are relative and limited to 5 mm each.\n\nCommands: `home`, `jog lift &lt;mm&gt;`, `jog jaw &lt;mm&gt;`, `lift &lt;mm&gt;`, `jaw &lt;mm&gt;`, `stop`, `invert lift|jaw`, `cal lift|jaw &lt;steps_per_mm&gt;`, `limits`, `status`; existing `quiet`, `help`, `reboot` remain. Different axes can be commanded while the other moves. Stop uses a separate task notification and flushes queued commands.\n\n## Build and pending validation\nUse the existing project build with target esp32c5. No flash was performed. Host behavior tests have not run. Validate reset coil inhibition, NC cable disconnect, direction, half-step sequence, concurrent operation, homing faults, step timing and stop latency before enabling mechanics. This is a bench-motion implementation: box-carrying state and its energized-coil retention policy are not integrated. Do not use it for loaded lifting. Separate portable motion/settings logic and a dedicated inputs module remain architectural follow-up work.\n&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (1 chunk)</summary>
+        
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\docs\overview.md (L1–1)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;# GripSense stepper bring-up</div><div class="diff-add">+&nbsp;Target: existing ESP32-C5 / ESP-IDF 5.5 project, USB Serial/JTAG console, UART0 unused. This change was compiled, not flashed or hardware validated.</div><div class="diff-add">+&nbsp;## Hardware</div><div class="diff-add">+&nbsp;Lift ULN2003 IN1..4: GPIO9/8/4/5. Jaw: GPIO24/23/15/10. NC limit inputs GPIO26/27 use external pull-ups. HIGH blocks positive travel before the timer emits another step. GPIO0 is untouched; servo remains inhibited.</div><div class="diff-add">+&nbsp;## Implementation</div><div class="diff-add">+&nbsp;`motion_port.c` owns a shared 100 us GPTimer scheduler, independent axis countdowns, eight-phase stepping, input debounce task, command queue and sole motor-control task. Normal stepping starts at 1200 us and ramps toward a persisted 1000 us default in 5 us increments, quantized upward to scheduler ticks. Slow homing uses 2400 us. Actual timing needs measurement. The timer interrupt is not configured cache-safe; NVS writes are refused during motion.</div><div class="diff-add">+&nbsp;Defaults: lift 90.1 steps/mm, 0..60 mm; jaw gap 36 steps/mm, 40..90 mm. Settings are stored together in the versioned `motion/axes_v1` NVS blob. Corrupt settings disable motion without erasing NVS. `invert` and `cal` persist checked changes and invalidate homing. Limits and speed are persisted defaults, not console-editable in this revision. These are commanded step-count positions, not measured mechanical positions.</div><div class="diff-add">+&nbsp;`home` references lift first, then jaw; turntable is deliberately unchanged. An initially HIGH input requires release within 5 mm, then slow positive approach. Seeking is limited to 1.3 times configured travel and a conservative finite timeout. Interrupted homing or unexpected positive limit invalidates reference and enters STOPPED. No motion occurs automatically after reset. Pre-home jogs are relative and limited to 5 mm each.</div><div class="diff-add">+&nbsp;Commands: `home`, `jog lift &lt;mm&gt;`, `jog jaw &lt;mm&gt;`, `lift &lt;mm&gt;`, `jaw &lt;mm&gt;`, `stop`, `invert lift|jaw`, `cal lift|jaw &lt;steps_per_mm&gt;`, `limits`, `status`; existing `quiet`, `help`, `reboot` remain. Different axes can be commanded while the other moves. Stop uses a separate task notification and flushes queued commands.</div><div class="diff-add">+&nbsp;## Build and pending validation</div><div class="diff-add">+&nbsp;Use the existing project build with target esp32c5. No flash was performed. Host behavior tests have not run. Validate reset coil inhibition, NC cable disconnect, direction, half-step sequence, concurrent operation, homing faults, step timing and stop latency before enabling mechanics. This is a bench-motion implementation: box-carrying state and its energized-coil retention policy are not integrated. Do not use it for loaded lifting. Separate portable motion/settings logic and a dedicated inputs module remain architectural follow-up work.</div></div>
+        </div>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        <div class="msg-text"><p><strong>Build passed for ESP32-C5. Nothing was flashed.</strong></p>
+<p>Implemented console-controlled dual-axis stepping, raw limit blocking in the GPTimer callback, 5 ms debounced limit reporting, sequential lift-then-jaw homing, relative jogs, absolute moves after homing, NVS calibration/inversion, and live status.</p>
+<p><strong>Remaining limitations:</strong> no host behavior tests ran; timing and stop latency are unmeasured. Inputs/settings/control are currently combined in the platform implementation rather than separate modules. Loaded-box coil retention is not integrated—<strong>do not test with a suspended load</strong>. Speed and travel limits are persisted defaults, not console-editable.</p>
+<h3>Files changed</h3>
+<ul><li><code>firmware/services/motion.h</code></li><li><code>firmware/services/control.c</code></li><li><code>firmware/platforms/esp32/motion_port.c</code> — new</li><li><code>firmware/platforms/esp32/board_port.c</code></li><li><code>main/CMakeLists.txt</code></li><li><code>firmware/docs/overview.md</code> — new</li></ul>
+<h3>Bench tests after you authorize flashing</h3>
+<ol><li>Reset: verify all eight coils remain off; <code>status</code> reports <code>STOPPED</code> and relative/unhomed positions.</li><li>Check both limit inputs LOW normally; operate/disconnect each switch and verify HIGH.</li><li>Run <code>jog lift 1</code> and <code>jog jaw 1</code>. Confirm positive means up/open; use <code>invert lift</code> or <code>invert jaw</code> if needed.</li><li>Verify jogs exceeding 5 mm and positive movement into a HIGH limit are rejected.</li><li>Run <code>home</code>: confirm lift references first, then jaw. Repeat with each switch initially HIGH.</li><li>Test stuck-HIGH release failure and missing-switch seek failure; expect a clear error and <code>STOPPED</code>.</li><li>During homing and concurrent motion, issue <code>stop</code>; measure stopping within 50 ms.</li><li>After homing, test <code>lift 0</code>, <code>lift 60</code>, <code>jaw 40</code>, <code>jaw 90</code>, and out-of-range rejection.</li><li>Verify calibration/inversion survives reset, but homing validity does not.</li><li>Measure step intervals and raw-limit stopping with a logic analyzer before coupling a load.</li></ol></div>
+      </div>
+    </div>
+
+    <div class="msg user-msg">
+      <div class="msg-avatar user-avatar">U</div>
+      <div class="msg-bubble user-bubble">
+        <div class="msg-text">I reviewed the step 2 code. Please fix these points, keep everything else, then build and stop. Do not flash. This plan is approved, so start without asking me to confirm it.<br><br>1. A normal move to the top (`lift 60`) or to fully open (`jaw 90`) ends at the switch, so the switch may go HIGH slightly before the step count ends. Today that calls stop_all(&quot;LIMIT_HIGH&quot;) and loses the reference. Change it: if the axis is referenced and the switch goes HIGH within 3 mm of the axis maximum, finish the move normally, set the position to the maximum and keep the reference. If it goes HIGH further away than 3 mm, keep the LIMIT_HIGH fault.<br>2. If a referenced axis is commanded to its maximum while its switch is already HIGH and the position is within 3 mm of the maximum, report DONE at the maximum instead of refusing.<br>3. The step ISR stops on one single HIGH sample, so motor noise can cause false stops. Require 5 consecutive HIGH samples (0.5 ms) in the ISR before it stops the axis or ends homing. Reset the counter on any LOW sample and when a move is armed.<br>4. After an unreferenced `jog` finishes, state stays LIFT or JAW_MOVE. It must return to STOPPED when no axis is moving and there is no reference.<br>5. ESP_LOG output and the console both use USB Serial/JTAG. After installing the driver, call the ESP-IDF function that makes the VFS use that driver, so log lines and replies are not lost or mixed. Check the exact name in the v5.5 header first.<br>6. Correct the outdated file comments that still say no motion exists (control.c, control.h, inputs.h, settings.h, app_config.h).<br></div>
+        
+      </div>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>mcu_project</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;operation&quot;: &quot;validate&quot;,
+  &quot;project_name&quot;: &quot;&quot;,
+  &quot;template&quot;: &quot;&quot;,
+  &quot;target&quot;: &quot;&quot;,
+  &quot;if_exists&quot;: &quot;&quot;,
+  &quot;project_path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense&quot;,
+  &quot;filter&quot;: &quot;&quot;,
+  &quot;reference_examples&quot;: &quot;&quot;,
+  &quot;capability&quot;: &quot;&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>✓ Project &#39;C:/Users/Saiaravindhan/craftifai-workspace/gripsense&#39; is valid (standard layout).
+
+TARGET: the recorded board is pcbcupid-glyph-c5 (the session&#39;s active board), which does not match any MCU family FirmGen recognises by name.
+The code itself does, though — this tree carries main/ (esp32), an sdkconfig (esp32). Work can proceed on that basis. Tell the user we could not place the board NAME and ask for the MCU part number if it matters; do not tell them the board is unsupported, because we have not established that.
+
+PROJECT PROFILE: 618 translation units from build/compile_commands.json
+18 source files across 6 directories.
+Layer roles named for 5 of 6 source directories.
+
+Mapped:
+  firmware/bsp -&gt; bsp (name match only)
+  firmware/configs -&gt; configs (name match only)
+  firmware/interfaces -&gt; interfaces (name match only)
+  firmware/platforms/esp32 -&gt; platforms (name match only)
+  firmware/services -&gt; services (name match only)
+
+UNMAPPED — real source we will read, whose architectural role is unknown.
+These are not empty and not excluded; nothing has guessed a role for them:
+  main
+
+Excluded:
+  build (build output)
+
+→ TELL THE USER THIS, in your own words, in your next message and before doing anything else: what kind of project this is, whether FirmGen can work on it, and what you need from them if anything. Do not silently continue.</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>cat</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;paths&quot;: &quot;firmware/platforms/esp32/motion_port.c,firmware/platforms/esp32/board_port.c,firmware/services/control.c,firmware/services/control.h,firmware/services/inputs.h,firmware/services/settings.h,firmware/configs/app_config.h&quot;
+}</code></pre>
+        </details>
+
+        <details class="tool-call">
+          <summary>🔧 <strong>mcu_component</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;operation&quot;: &quot;api&quot;,
+  &quot;project_path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense&quot;,
+  &quot;component&quot;: &quot;&quot;,
+  &quot;version&quot;: &quot;&quot;,
+  &quot;query&quot;: &quot;&quot;,
+  &quot;header&quot;: &quot;esp_vfs_usb_serial_jtag.h&quot;,
+  &quot;symbol&quot;: &quot;&quot;,
+  &quot;idf_version&quot;: &quot;&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>Paths found:
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\control.h
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\motion_port.c
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\control.c
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\inputs.h
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\settings.h
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\board_port.c
+
+Problems:
+The path &quot;firmware\\configs\\app_config.h&quot; is ambiguous. It could be interpreted as:
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\serial_bringup\firmware\configs\app_config.h
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\configs\app_config.h
+</code></pre>
+      </details>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>✓ Found 1 source(s) for &#39;esp_vfs_usb_serial_jtag.h&#39; — use these exact signatures.
+
+// ===== C:/Desktop/FirmGen/Prerequisites/06_ESP-IDF/esp-idf-release-v5.5/components/vfs/include/esp_vfs_usb_serial_jtag.h =====
+/*
+ * SPDX-FileCopyrightText: 2021-2024 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#pragma once
+
+#include &quot;esp_err.h&quot;
+#include &quot;esp_vfs.h&quot;
+#include &quot;esp_vfs_common.h&quot;
+
+#ifdef __cplusplus
+extern &quot;C&quot; {
+#endif
+
+esp_err_t esp_vfs_dev_usb_serial_jtag_register(void) __attribute__((deprecated(&quot;Please use usb_serial_jtag_vfs_register instead&quot;)));
+
+void esp_vfs_dev_usb_serial_jtag_set_rx_line_endings(esp_line_endings_t mode) __attribute__((deprecated(&quot;Please use usb_serial_jtag_vfs_set_rx_line_endings instead&quot;)));
+
+void esp_vfs_dev_usb_serial_jtag_set_tx_line_endings(esp_line_endings_t mode) __attribute__((deprecated(&quot;Please use usb_serial_jtag_vfs_set_tx_line_endings instead&quot;)));
+
+#ifdef __cplusplus
+}
+#endif
+</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>mcu_component</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;operation&quot;: &quot;api&quot;,
+  &quot;project_path&quot;: &quot;&quot;,
+  &quot;component&quot;: &quot;&quot;,
+  &quot;version&quot;: &quot;&quot;,
+  &quot;query&quot;: &quot;&quot;,
+  &quot;header&quot;: &quot;driver/usb_serial_jtag_vfs.h&quot;,
+  &quot;symbol&quot;: &quot;&quot;,
+  &quot;idf_version&quot;: &quot;&quot;
+}</code></pre>
+        </details>
+
+        <details class="tool-call">
+          <summary>🔧 <strong>cat</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;paths&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/configs/app_config.h,C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/services/control.h,C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/services/inputs.h,C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/services/settings.h&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>Paths found:
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\inputs.h
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\settings.h
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\configs\app_config.h
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\control.h
+</code></pre>
+      </details>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>✓ Found 1 source(s) for &#39;driver/usb_serial_jtag_vfs.h&#39; — use these exact signatures.
+
+// ===== C:/Desktop/FirmGen/Prerequisites/06_ESP-IDF/esp-idf-release-v5.5/components/esp_driver_usb_serial_jtag/include/driver/usb_serial_jtag_vfs.h =====
+/*
+ * SPDX-FileCopyrightText: 2021-2024 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#pragma once
+
+#include &quot;esp_err.h&quot;
+#include &quot;esp_vfs.h&quot;
+#include &quot;esp_vfs_common.h&quot;
+
+#ifdef __cplusplus
+extern &quot;C&quot; {
+#endif
+
+/**
+ * @brief add /dev/usbserjtag virtual filesystem driver
+ *
+ * This function is called from startup code to enable console output
+ */
+esp_err_t usb_serial_jtag_vfs_register(void);
+
+/**
+ * @brief Set the line endings expected to be received
+ *
+ * This specifies the conversion between line endings received and
+ * newlines (&#39;\n&#39;, LF) passed into stdin:
+ *
+ * - ESP_LINE_ENDINGS_CRLF: convert CRLF to LF
+ * - ESP_LINE_ENDINGS_CR: convert CR to LF
+ * - ESP_LINE_ENDINGS_LF: no modification
+ *
+ * @note this function is not thread safe w.r.t. reading
+ *
+ * @param mode line endings expected
+ */
+void usb_serial_jtag_vfs_set_rx_line_endings(esp_line_endings_t mode);
+
+/**
+ * @brief Set the line endings to sent
+ *
+ * This specifies the conversion between newlines (&#39;\n&#39;, LF) on stdout and line
+ * endings sent:
+ *
+ * - ESP_LINE_ENDINGS_CRLF: convert LF to CRLF
+ * - ESP_LINE_ENDINGS_CR: convert LF to CR
+ * - ESP_LINE_ENDINGS_LF: no modification
+ *
+ * @note this function is not thread safe w.r.t. writing
+ *
+ * @param mode line endings to send
+ */
+void usb_serial_jtag_vfs_set_tx_line_endings(esp_line_endings_t mode);
+
+/**
+ * @brief set VFS to use USB-SERIAL-JTAG driver for reading and writing
+ * @note application must configure USB-SERIAL-JTAG driver before calling these functions
+ * With these functions, read and write are blocking and interrupt-driven.
+ */
+void usb_serial_jtag_vfs_use_driver(void);
+
+/**
+ * @brief set VFS to use simple functions for reading and writing UART
+ * Read is non-blocking, write is busy waiting until TX FIFO has enough space.
+ * These functions are used by default.
+ */
+void usb_serial_jtag_vfs_use_nonblocking(void);
+
+#ifdef __cplusplus
+}
+#endif
+</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>strategic_planning</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;important_paths&quot;: &quot;firmware/platforms/esp32/motion_port.c,firmware/platforms/esp32/board_port.c,firmware/services/control.h&quot;,
+  &quot;mode&quot;: &quot;plan&quot;,
+  &quot;focus&quot;: &quot;&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code># Plan
+## Plan
+Implement only the six reviewed fixes in the existing ESP-IDF v5.5 ESP32-C5 project. Preserve wiring, NVS format, global reference semantics, motion profiles, startup inhibition, existing coil policy, and unrelated features. No confirmation or flashing is required.
+
+1. **t1 — Verify the current source and governing documents.** Read `docs/FIRMWARE_RULES.md`, `docs/PIN_MAP.md`, `docs/BOARD_BEHAVIOUR.md`, `docs/PROTOCOL.md`, and applicable requirements in `sources/PRD.pdf.txt` using `cat`. Inspect the current versions of the affected files and build configuration. Resolve the root `firmware/configs/app_config.h` explicitly; do not edit the similarly named `serial_bringup` copy. The supplied v5.5 header already confirms `usb_serial_jtag_vfs_use_driver()` in `driver/usb_serial_jtag_vfs.h`; verify it against the installed SDK before editing. Proceed without questions unless an actual document conflict remains.
+
+2. **t2 — Qualify moving-axis limits inside `step_tick()`.** In `firmware/platforms/esp32/motion_port.c`, add a separate, saturating per-axis ISR HIGH counter. With the existing 100 µs GPTimer period, require five consecutive HIGH samples before stopping positive motion and setting `hit_limit`. Reset on every LOW sample and whenever `arm_move()` successfully arms a new move. Keep the threshold check before coil updates, so the fifth HIGH prevents any further positive half-step. Do not share this counter with `input_task()` or replace its independent 5 ms debounce. Preserve motion away from a HIGH limit, existing homing backoff behavior, and the task-side homing qualification stage; homing must never accept an ISR limit event before the five-sample threshold.
+
+3. **t3 — Recognize valid maximum-switch completions.** Update terminal-event processing in `control_loop()` and the absolute-command branch of `dispatch()`:
+   - For a qualified limit event during positive, non-homing motion, accept normal completion only when the reference is valid and the measured axis position is within an inclusive 3 mm of that axis&#39;s configured maximum. Snap the step position to the same rounded maximum representation used by homing, consume the event, complete that axis normally, and retain the reference. Leave the other axis running if applicable.
+   - Outside that window, or without a reference, retain `LIMIT_HIGH`, `STOPPED`, and reference invalidation. GPIO faults always remain faults and take precedence over endpoint completion.
+   - For an inactive, referenced axis commanded to its configured maximum while its raw switch is already HIGH and its position is within 3 mm, snap to maximum and report DONE without arming motion. Apply this before the generic HIGH-limit rejection and sub-step no-op return, but after argument, reference, busy, and pending-fault checks. Do not extend this shortcut to other targets, unreferenced jogs, or positions outside the window.
+   - Keep step accounting and event consumption coherent under the existing lock. Do not let a newly queued command overwrite an unprocessed completion or fault. Emit DONE once for successful completion, never for a fault. Perform logging and coil operations outside critical sections.
+
+4. **t4 — Restore the correct idle state after jogs.** Update `control_loop()` so that, outside homing, no active axes means `IDLE` when referenced and `STOPPED` when unreferenced. Base this on fresh state after terminal-event handling, not stale pre-fault snapshots. One axis finishing must not mark the system stopped while the other is still moving. Preserve errors and the existing coil-off behavior.
+
+5. **t5 — Connect USB VFS to the installed driver.** In `firmware/platforms/esp32/board_port.c`, include `driver/usb_serial_jtag_vfs.h` and call the verified void function `usb_serial_jtag_vfs_use_driver()` immediately after successful `usb_serial_jtag_driver_install()` in `board_console_run()`, before initial output. Preserve the sole console owner, driver-install failure path, bounded direct console writes, and existing input handling. Do not introduce another USB driver installation or claim this call alone guarantees whole-line atomicity across writers.
+
+6. **t6 — Correct stale comments without changing interfaces.** Update outdated descriptions in `firmware/services/control.c`, `firmware/services/control.h`, `firmware/services/inputs.h`, `firmware/services/settings.h`, and the root `firmware/configs/app_config.h`. Describe the implementation as it actually exists: startup orchestration plus platform-owned motion, inputs, and persisted settings. Retain accurate warnings about unimplemented or unintegrated features; do not imply separate service implementations now exist.
+
+7. **t7 — Run focused regression checks before the final build.** Use existing test facilities where available, otherwise an isolated host harness for the relevant deterministic logic. Cover one through four HIGH samples, the fifth HIGH, LOW resets, move-rearm resets, independent counters during concurrent motion, and no positive step after threshold detection. Cover both axes just inside, exactly at, and just outside 3 mm; referenced versus unreferenced operation; positive versus negative travel; calibrated step conversion; already-HIGH maximum commands; other targets; active-axis rejection; GPIO-fault precedence; homing qualification; exactly-once completion reporting; and final state with zero, one, or two active axes. Check USB call ordering and all requested comment updates. Clearly distinguish automated evidence from hardware behavior that remains unmeasured.
+
+8. **t8 — Build, fix errors, and inspect the final diff.** Run the established project-root `idf.py build` with the existing ESP32-C5 configuration. Fix introduced build errors and project warnings without modifying SDK headers or unrelated settings, then rerun affected checks and the build after any correction. Verify the diff is confined to these fixes, with no wiring, NVS-layout, startup-motion, or unrelated behavior changes.
+
+9. **t9 — Stop and hand off.** Do not run flash, device, or monitor actions. Report the actual changed files, build result, and regression results. Supply concise later bench checks for normal maximum completion, premature-switch faults, noise filtering, homing, unreferenced jog state, concurrent motion, stop latency, and simultaneous log/console output. Preserve the existing warning against suspended-load testing because loaded-box coil retention is outside this change.
+
+**Alternatives:** If no repository test framework exists, validate the counter, endpoint classification, and state transitions with an isolated host harness rather than introducing a new firmware architecture. If current loop ordering cannot safely preserve pending terminal events, minimally reject rearming an axis with an unconsumed event or process that event before dispatch; do not silently clear it. If USB output still interleaves after the required VFS-driver switch, document the observed limitation and propose separately scoped output serialization rather than expanding this approved patch. If an authoritative document genuinely conflicts with the requested behavior, identify the exact clauses and ask only about that conflict.
+
+🗂️ Seeded the task list with 9 step(s) — track progress with the `task_list` tool.</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>update_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/platforms/esp32/motion_port.c&quot;,
+  &quot;old_str&quot;: &quot;&quot;,
+  &quot;replacement&quot;: &quot;&quot;,
+  &quot;multiple&quot;: false,
+  &quot;edits&quot;: &quot;[{\&quot;old_str\&quot;:\&quot;#define TIMER_TICK_US 100U\&quot;,\&quot;replacement\&quot;:\&quot;#define TIMER_TICK_US 100U\\n#define LIMIT_HIGH_SAMPLES 5U\\n#define MAX_SWITCH_WINDOW_MM 3.0\&quot;},{\&quot;old_str\&quot;:\&quot;    uint8_t phase;\&quot;,\&quot;replacement\&quot;:\&quot;    uint8_t high_samples;\\n    uint8_t phase;\&quot;},{\&quot;old_str\&quot;:\&quot;/* Raw switch state is consulted before every positive half-step, not after debounce. */\&quot;,\&quot;replacement\&quot;:\&quot;/* Five consecutive 100 us HIGH samples stop positive motion before its next step. */\&quot;},{\&quot;old_str\&quot;:\&quot;        if ((m-&gt;direction &gt; 0) &amp;&amp; m-&gt;raw)\&quot;,\&quot;replacement\&quot;:\&quot;        if (!m-&gt;raw) { m-&gt;high_samples = 0U; }\\n        else if (m-&gt;high_samples &lt; LIMIT_HIGH_SAMPLES) { ++m-&gt;high_samples; }\\n        if ((m-&gt;direction &gt; 0) &amp;&amp; m-&gt;high_samples &gt;= LIMIT_HIGH_SAMPLES)\&quot;},{\&quot;old_str\&quot;:\&quot;const bool blocked = m-&gt;active || outside_travel\&quot;,\&quot;replacement\&quot;:\&quot;const bool blocked = m-&gt;active || m-&gt;hit_limit || m-&gt;io_fault || outside_travel\&quot;},{\&quot;old_str\&quot;:\&quot;        m-&gt;elapsed_us = 0U;\\n        m-&gt;hit_limit = false;\&quot;,\&quot;replacement\&quot;:\&quot;        m-&gt;elapsed_us = 0U;\\n        m-&gt;high_samples = 0U;\\n        m-&gt;hit_limit = false;\&quot;},{\&quot;old_str\&quot;:\&quot;        if (fabs(value-current)*settings.axis[index].steps_mm &lt; 0.5)\&quot;,\&quot;replacement\&quot;:\&quot;        bool completed_at_switch = false;\\n        bool busy_or_fault;\\n        portENTER_CRITICAL(&amp;lock);\\n        axis_state_t *motor = &amp;axes[index];\\n        busy_or_fault = motor-&gt;active || motor-&gt;hit_limit || motor-&gt;io_fault;\\n        current = (double)motor-&gt;steps / settings.axis[index].steps_mm;\\n        if (!busy_or_fault &amp;&amp; value == settings.axis[index].high_mm &amp;&amp;\\n            fabs(current - settings.axis[index].high_mm) &lt;= MAX_SWITCH_WINDOW_MM &amp;&amp;\\n            gpio_get_level(limit_pins[index]) != 0)\\n        {\\n            motor-&gt;steps = (int32_t)llround(settings.axis[index].high_mm * settings.axis[index].steps_mm);\\n            completed_at_switch = true;\\n        }\\n        portEXIT_CRITICAL(&amp;lock);\\n        if (busy_or_fault) { ESP_LOGW(TAG,\\\&quot;BUSY_OR_PENDING_FAULT\\\&quot;); return; }\\n        if (completed_at_switch) { ESP_LOGI(TAG,\\\&quot;DONE %s at maximum\\\&quot;,verb); return; }\\n        if (fabs(value-current)*settings.axis[index].steps_mm &lt; 0.5)\&quot;},{\&quot;old_str\&quot;:\&quot;                if (m.io_fault || m.hit_limit)\\n                {\\n                    portENTER_CRITICAL(&amp;lock); axes[a].hit_limit = false; axes[a].io_fault = false; portEXIT_CRITICAL(&amp;lock);\\n                    stop_all(m.io_fault ? \\\&quot;GPIO_STEP_FAILED\\\&quot; : \\\&quot;LIMIT_HIGH\\\&quot;);\\n                }\&quot;,\&quot;replacement\&quot;:\&quot;                bool completed_at_switch = false;\\n                if (m.io_fault || m.hit_limit)\\n                {\\n                    portENTER_CRITICAL(&amp;lock);\\n                    const double position_mm = (double)m.steps / settings.axis[a].steps_mm;\\n                    completed_at_switch = !m.io_fault &amp;&amp; m.hit_limit &amp;&amp; referenced &amp;&amp; m.direction &gt; 0 &amp;&amp;\\n                        fabs(position_mm - settings.axis[a].high_mm) &lt;= MAX_SWITCH_WINDOW_MM;\\n                    if (completed_at_switch)\\n                    { axes[a].steps = (int32_t)llround(settings.axis[a].high_mm * settings.axis[a].steps_mm); }\\n                    axes[a].hit_limit = false; axes[a].io_fault = false;\\n                    portEXIT_CRITICAL(&amp;lock);\\n                    if (!completed_at_switch)\\n                    {\\n                        stop_all(m.io_fault ? \\\&quot;GPIO_STEP_FAILED\\\&quot; : \\\&quot;LIMIT_HIGH\\\&quot;);\\n                        was_active[0] = false; was_active[1] = false;\\n                        break;\\n                    }\\n                }\&quot;},{\&quot;old_str\&quot;:\&quot;if (was_active[a]) { ESP_LOGI(TAG,\\\&quot;DONE %s\\\&quot;,a == 0U ? \\\&quot;lift\\\&quot; : \\\&quot;jaw\\\&quot;); }\&quot;,\&quot;replacement\&quot;:\&quot;if (was_active[a] || completed_at_switch) { ESP_LOGI(TAG,\\\&quot;DONE %s\\\&quot;,a == 0U ? \\\&quot;lift\\\&quot; : \\\&quot;jaw\\\&quot;); }\&quot;},{\&quot;old_str\&quot;:\&quot;            if (!any_active &amp;&amp; referenced) { portENTER_CRITICAL(&amp;lock); state_name = \\\&quot;IDLE\\\&quot;; portEXIT_CRITICAL(&amp;lock); }\&quot;,\&quot;replacement\&quot;:\&quot;            portENTER_CRITICAL(&amp;lock);\\n            any_active = axes[0].active || axes[1].active;\\n            if (!any_active) { state_name = referenced ? \\\&quot;IDLE\\\&quot; : \\\&quot;STOPPED\\\&quot;; }\\n            portEXIT_CRITICAL(&amp;lock);\&quot;}]&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (11 chunks)</summary>
+        
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\motion_port.c (L27–27)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;#define LIMIT_HIGH_SAMPLES 5U</div><div class="diff-add">+&nbsp;#define MAX_SWITCH_WINDOW_MM 3.0</div></div>
+          <div class="diff-note">
+            <div class="diff-note-label">Note to the model</div>
+            <div class="diff-note-body">The edited lines now read:
+  25 | #define COMMAND_DEPTH 8U
+  26 | #define TIMER_TICK_US 100U
+  27 | #define LIMIT_HIGH_SAMPLES 5U
+  28 | #define MAX_SWITCH_WINDOW_MM 3.0
+  29 | #define START_US 1200U
+  30 | #define FASTEST_US 900U
+...
+  51 |     uint32_t cruise_us;
+  52 |     uint32_t emitted;
+  53 |     uint8_t high_samples;
+  54 |     uint8_t phase;
+  55 |     int8_t direction;
+...
+  84 | static char last_error[64] = &quot;none&quot;;
+  85 | 
+  86 | /* Five consecutive 100 us HIGH samples stop positive motion before its next step. */
+  87 | static bool step_tick(gptimer_handle_t handle, const gptimer_alarm_event_data_t *event, void *context)
+... (41 more lines changed, lines 98-437)</div>
+          </div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\motion_port.c (L51–51)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;    uint8_t high_samples;</div></div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\motion_port.c (L83–84)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp;/* Raw switch state is consulted before every positive half-step, not after debounce. */</div><div class="diff-add">+&nbsp;/* Five consecutive 100 us HIGH samples stop positive motion before its next step. */</div></div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\motion_port.c (L95–96)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp;        if ((m-&gt;direction &gt; 0) &amp;&amp; m-&gt;raw)</div><div class="diff-add">+&nbsp;        if (!m-&gt;raw) { m-&gt;high_samples = 0U; }</div><div class="diff-add">+&nbsp;        else if (m-&gt;high_samples &lt; LIMIT_HIGH_SAMPLES) { ++m-&gt;high_samples; }</div><div class="diff-add">+&nbsp;        if ((m-&gt;direction &gt; 0) &amp;&amp; m-&gt;high_samples &gt;= LIMIT_HIGH_SAMPLES)</div></div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\motion_port.c (L230–231)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp;    const bool blocked = m-&gt;active || outside_travel || endpoint &lt; INT32_MIN || endpoint &gt; INT32_MAX || ((mm &gt; 0.0) &amp;&amp; gpio_get_level(limit_pins[a]) != 0);</div><div class="diff-add">+&nbsp;    const bool blocked = m-&gt;active || m-&gt;hit_limit || m-&gt;io_fault || outside_travel || endpoint &lt; INT32_MIN || endpoint &gt; INT32_MAX || ((mm &gt; 0.0) &amp;&amp; gpio_get_level(limit_pins[a]) != 0);</div></div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\motion_port.c (L237–237)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;        m-&gt;high_samples = 0U;</div></div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\motion_port.c (L356–356)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;        bool completed_at_switch = false;</div><div class="diff-add">+&nbsp;        bool busy_or_fault;</div><div class="diff-add">+&nbsp;        portENTER_CRITICAL(&amp;lock);</div><div class="diff-add">+&nbsp;        axis_state_t *motor = &amp;axes[index];</div><div class="diff-add">+&nbsp;        busy_or_fault = motor-&gt;active || motor-&gt;hit_limit || motor-&gt;io_fault;</div><div class="diff-add">+&nbsp;        current = (double)motor-&gt;steps / settings.axis[index].steps_mm;</div><div class="diff-add">+&nbsp;        if (!busy_or_fault &amp;&amp; value == settings.axis[index].high_mm &amp;&amp;</div><div class="diff-add">+&nbsp;            fabs(current - settings.axis[index].high_mm) &lt;= MAX_SWITCH_WINDOW_MM &amp;&amp;</div><div class="diff-add">+&nbsp;            gpio_get_level(limit_pins[index]) != 0)</div><div class="diff-add">+&nbsp;        {</div><div class="diff-add">+&nbsp;            motor-&gt;steps = (int32_t)llround(settings.axis[index].high_mm * settings.axis[index].steps_mm);</div><div class="diff-add">+&nbsp;            completed_at_switch = true;</div><div class="diff-add">+&nbsp;        }</div><div class="diff-add">+&nbsp;        portEXIT_CRITICAL(&amp;lock);</div><div class="diff-add">+&nbsp;        if (busy_or_fault) { ESP_LOGW(TAG,&quot;BUSY_OR_PENDING_FAULT&quot;); return; }</div><div class="diff-add">+&nbsp;        if (completed_at_switch) { ESP_LOGI(TAG,&quot;DONE %s at maximum&quot;,verb); return; }</div></div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\motion_port.c (L387–387)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;                bool completed_at_switch = false;</div></div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\motion_port.c (L389–391)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp;                    portENTER_CRITICAL(&amp;lock); axes[a].hit_limit = false; axes[a].io_fault = false; portEXIT_CRITICAL(&amp;lock);</div><div class="diff-remove">-&nbsp;                    stop_all(m.io_fault ? &quot;GPIO_STEP_FAILED&quot; : &quot;LIMIT_HIGH&quot;);</div><div class="diff-add">+&nbsp;                    portENTER_CRITICAL(&amp;lock);</div><div class="diff-add">+&nbsp;                    const double position_mm = (double)m.steps / settings.axis[a].steps_mm;</div><div class="diff-add">+&nbsp;                    completed_at_switch = !m.io_fault &amp;&amp; m.hit_limit &amp;&amp; referenced &amp;&amp; m.direction &gt; 0 &amp;&amp;</div><div class="diff-add">+&nbsp;                        fabs(position_mm - settings.axis[a].high_mm) &lt;= MAX_SWITCH_WINDOW_MM;</div><div class="diff-add">+&nbsp;                    if (completed_at_switch)</div><div class="diff-add">+&nbsp;                    { axes[a].steps = (int32_t)llround(settings.axis[a].high_mm * settings.axis[a].steps_mm); }</div><div class="diff-add">+&nbsp;                    axes[a].hit_limit = false; axes[a].io_fault = false;</div><div class="diff-add">+&nbsp;                    portEXIT_CRITICAL(&amp;lock);</div><div class="diff-add">+&nbsp;                    if (!completed_at_switch)</div><div class="diff-add">+&nbsp;                    {</div><div class="diff-add">+&nbsp;                        stop_all(m.io_fault ? &quot;GPIO_STEP_FAILED&quot; : &quot;LIMIT_HIGH&quot;);</div><div class="diff-add">+&nbsp;                        was_active[0] = false; was_active[1] = false;</div><div class="diff-add">+&nbsp;                        break;</div><div class="diff-add">+&nbsp;                    }</div></div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\motion_port.c (L395–396)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp;                    if (was_active[a]) { ESP_LOGI(TAG,&quot;DONE %s&quot;,a == 0U ? &quot;lift&quot; : &quot;jaw&quot;); }</div><div class="diff-add">+&nbsp;                    if (was_active[a] || completed_at_switch) { ESP_LOGI(TAG,&quot;DONE %s&quot;,a == 0U ? &quot;lift&quot; : &quot;jaw&quot;); }</div></div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\motion_port.c (L399–400)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp;            if (!any_active &amp;&amp; referenced) { portENTER_CRITICAL(&amp;lock); state_name = &quot;IDLE&quot;; portEXIT_CRITICAL(&amp;lock); }</div><div class="diff-add">+&nbsp;            portENTER_CRITICAL(&amp;lock);</div><div class="diff-add">+&nbsp;            any_active = axes[0].active || axes[1].active;</div><div class="diff-add">+&nbsp;            if (!any_active) { state_name = referenced ? &quot;IDLE&quot; : &quot;STOPPED&quot;; }</div><div class="diff-add">+&nbsp;            portEXIT_CRITICAL(&amp;lock);</div></div>
+        </div>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>update_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/platforms/esp32/board_port.c&quot;,
+  &quot;old_str&quot;: &quot;&quot;,
+  &quot;replacement&quot;: &quot;&quot;,
+  &quot;multiple&quot;: false,
+  &quot;edits&quot;: &quot;[{\&quot;old_str\&quot;:\&quot;#include \\\&quot;driver/usb_serial_jtag.h\\\&quot;\&quot;,\&quot;replacement\&quot;:\&quot;#include \\\&quot;driver/usb_serial_jtag.h\\\&quot;\\n#include \\\&quot;driver/usb_serial_jtag_vfs.h\\\&quot;\&quot;},{\&quot;old_str\&quot;:\&quot;    const esp_reset_reason_t reason = esp_reset_reason();\&quot;,\&quot;replacement\&quot;:\&quot;    /* Route VFS logging through the same interrupt-driven transport as replies. */\\n    usb_serial_jtag_vfs_use_driver();\\n    const esp_reset_reason_t reason = esp_reset_reason();\&quot;}]&quot;
+}</code></pre>
+        </details>
+
+        <details class="tool-call">
+          <summary>🔧 <strong>update_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/services/control.c&quot;,
+  &quot;old_str&quot;: &quot;Sole startup owner of output inhibition; skeleton never leaves STOPPED.&quot;,
+  &quot;replacement&quot;: &quot;Inhibit outputs before initializing platform motion and its control task.&quot;,
+  &quot;multiple&quot;: false,
+  &quot;edits&quot;: &quot;&quot;
+}</code></pre>
+        </details>
+
+        <details class="tool-call">
+          <summary>🔧 <strong>update_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/services/control.h&quot;,
+  &quot;old_str&quot;: &quot;&quot;,
+  &quot;replacement&quot;: &quot;&quot;,
+  &quot;multiple&quot;: false,
+  &quot;edits&quot;: &quot;[{\&quot;old_str\&quot;:\&quot;Startup safety orchestration; no homing or motion commands exist yet.\&quot;,\&quot;replacement\&quot;:\&quot;Startup safety orchestration for console-controlled stepper motion.\&quot;},{\&quot;old_str\&quot;:\&quot;Inhibit all actuators before reporting STOPPED.\&quot;,\&quot;replacement\&quot;:\&quot;Inhibit actuators, then initialize settings, limits, timer and control task.\&quot;},{\&quot;old_str\&quot;:\&quot;true when platform inhibition succeeded, otherwise false.\&quot;,\&quot;replacement\&quot;:\&quot;true when inhibition and motion initialization succeed; false otherwise.\&quot;},{\&quot;old_str\&quot;:\&quot;Called once by app_main before console startup. No blocking waits.\&quot;,\&quot;replacement\&quot;:\&quot;Called once by app_main before console startup; initializes NVS and RTOS resources. No motion is requested.\&quot;}]&quot;
+}</code></pre>
+        </details>
+
+        <details class="tool-call">
+          <summary>🔧 <strong>create_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/services/inputs.h&quot;,
+  &quot;content&quot;: &quot;/** @file inputs.h\n * @brief Input module boundary reserved for future service separation.\n * Limit sampling currently lives in motion_port.c: task-side 5 ms debounce\n * and independent five-sample timer qualification. HIGH means pressed or\n * broken wire. GPIO0 must never be configured as an output.\n */\n#ifndef INPUTS_H\n#define INPUTS_H\n#endif\n&quot;
+}</code></pre>
+        </details>
+
+        <details class="tool-call">
+          <summary>🔧 <strong>create_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/services/settings.h&quot;,
+  &quot;content&quot;: &quot;/** @file settings.h\n * @brief Settings boundary reserved for future service separation.\n * motion_port.c currently validates and commits per-axis calibration,\n * inversion, travel limits and speed in the versioned motion NVS blob.\n * Wi-Fi credential commands are not implemented by this module.\n */\n#ifndef SETTINGS_H\n#define SETTINGS_H\n#endif\n&quot;
+}</code></pre>
+        </details>
+
+        <details class="tool-call">
+          <summary>🔧 <strong>update_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/configs/app_config.h&quot;,
+  &quot;old_str&quot;: &quot;Skeleton console timing and bounded storage. Pins are in pins.h by project rule.&quot;,
+  &quot;replacement&quot;: &quot;Console timing and bounded buffers for motion commands and diagnostics. Pins are in pins.h.&quot;,
+  &quot;multiple&quot;: false,
+  &quot;edits&quot;: &quot;&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (1 chunk)</summary>
+        
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\control.c (L2–3)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp; * @brief Sole startup owner of output inhibition; skeleton never leaves STOPPED.</div><div class="diff-add">+&nbsp; * @brief Inhibit outputs before initializing platform motion and its control task.</div></div>
+          <div class="diff-note">
+            <div class="diff-note-label">Note to the model</div>
+            <div class="diff-note-body">The edited lines now read:
+   1 | /** @file control.c
+   2 |  * @brief Inhibit outputs before initializing platform motion and its control task.
+   3 |  */
+   4 | #include &quot;control.h&quot;</div>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (1 chunk)</summary>
+        
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\configs\app_config.h (L2–3)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp; * @brief Skeleton console timing and bounded storage. Pins are in pins.h by project rule.</div><div class="diff-add">+&nbsp; * @brief Console timing and bounded buffers for motion commands and diagnostics. Pins are in pins.h.</div></div>
+          <div class="diff-note">
+            <div class="diff-note-label">Note to the model</div>
+            <div class="diff-note-body">The edited lines now read:
+   1 | /** @file app_config.h
+   2 |  * @brief Console timing and bounded buffers for motion commands and diagnostics. Pins are in pins.h.
+   3 |  */
+   4 | #ifndef APP_CONFIG_H</div>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (1 chunk)</summary>
+        
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\inputs.h (L2–5)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp; * @brief Reserved limit/jaw input module; no pins sampled in this skeleton.</div><div class="diff-remove">-&nbsp; * Future NC limit handling must interpret HIGH as pressed or broken wire.</div><div class="diff-remove">-&nbsp; * GPIO0 must never be configured as an output.</div><div class="diff-add">+&nbsp; * @brief Input module boundary reserved for future service separation.</div><div class="diff-add">+&nbsp; * Limit sampling currently lives in motion_port.c: task-side 5 ms debounce</div><div class="diff-add">+&nbsp; * and independent five-sample timer qualification. HIGH means pressed or</div><div class="diff-add">+&nbsp; * broken wire. GPIO0 must never be configured as an output.</div></div>
+        </div>
+      </details>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (1 chunk)</summary>
+        
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\settings.h (L2–5)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp; * @brief Reserved settings module; no NVS reads, writes or erasure yet.</div><div class="diff-remove">-&nbsp; * Future Wi-Fi credentials and real-rig calibrations belong in NVS, never</div><div class="diff-remove">-&nbsp; * source literals. Console credential commands are outside this skeleton.</div><div class="diff-add">+&nbsp; * @brief Settings boundary reserved for future service separation.</div><div class="diff-add">+&nbsp; * motion_port.c currently validates and commits per-axis calibration,</div><div class="diff-add">+&nbsp; * inversion, travel limits and speed in the versioned motion NVS blob.</div><div class="diff-add">+&nbsp; * Wi-Fi credential commands are not implemented by this module.</div></div>
+        </div>
+      </details>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (2 chunks)</summary>
+        
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\board_port.c (L14–14)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;#include &quot;driver/usb_serial_jtag_vfs.h&quot;</div></div>
+          <div class="diff-note">
+            <div class="diff-note-label">Note to the model</div>
+            <div class="diff-note-body">The edited lines now read:
+  12 | #include &quot;driver/gpio.h&quot;
+  13 | #include &quot;driver/usb_serial_jtag.h&quot;
+  14 | #include &quot;driver/usb_serial_jtag_vfs.h&quot;
+  15 | #include &quot;esp_system.h&quot;
+  16 | #include &quot;esp_timer.h&quot;
+...
+ 146 |         return;
+ 147 |     }
+ 148 |     /* Route VFS logging through the same interrupt-driven transport as replies. */
+ 149 |     usb_serial_jtag_vfs_use_driver();
+ 150 |     const esp_reset_reason_t reason = esp_reset_reason();
+ 151 |     char line[APP_CONSOLE_LINE_BYTES];</div>
+          </div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\board_port.c (L147–147)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;    /* Route VFS logging through the same interrupt-driven transport as replies. */</div><div class="diff-add">+&nbsp;    usb_serial_jtag_vfs_use_driver();</div></div>
+        </div>
+      </details>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (2 chunks)</summary>
+        
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\control.h (L2–3)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp; * @brief Startup safety orchestration; no homing or motion commands exist yet.</div><div class="diff-add">+&nbsp; * @brief Startup safety orchestration for console-controlled stepper motion.</div></div>
+          <div class="diff-note">
+            <div class="diff-note-label">Note to the model</div>
+            <div class="diff-note-body">The edited lines now read:
+   1 | /** @file control.h
+   2 |  * @brief Startup safety orchestration for console-controlled stepper motion.
+   3 |  */
+   4 | #ifndef CONTROL_H
+   5 | #define CONTROL_H
+   6 | #include &lt;stdbool.h&gt;
+   7 | /** @brief Inhibit actuators, then initialize settings, limits, timer and control task.
+   8 |  * @return true when inhibition and motion initialization succeed; false otherwise.
+   9 |  * @pre Called once by app_main before console startup; initializes NVS and RTOS resources. No motion is requested.
+  10 |  */
+  11 | bool control_start_stopped(void);</div>
+          </div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\control.h (L7–10)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp;/** @brief Inhibit all actuators before reporting STOPPED.</div><div class="diff-remove">-&nbsp; * @return true when platform inhibition succeeded, otherwise false.</div><div class="diff-remove">-&nbsp; * @pre Called once by app_main before console startup. No blocking waits.</div><div class="diff-add">+&nbsp;/** @brief Inhibit actuators, then initialize settings, limits, timer and control task.</div><div class="diff-add">+&nbsp; * @return true when inhibition and motion initialization succeed; false otherwise.</div><div class="diff-add">+&nbsp; * @pre Called once by app_main before console startup; initializes NVS and RTOS resources. No motion is requested.</div></div>
+        </div>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>mcu_build</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;operation&quot;: &quot;build&quot;,
+  &quot;project_path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense&quot;,
+  &quot;target&quot;: &quot;esp32c5&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>✓ Built successfully in 10.8s
+Suggested next steps:
+- esp32_device (Flash the built firmware to device)</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        <div class="msg-text"><p>Implemented the six requested fixes. <strong>ESP32-C5 build passed. No flashing performed.</strong></p>
+<ul><li>Qualified ISR limit detection with five consecutive HIGH samples; LOW and move arming reset the counter.</li><li>Referenced positive moves hitting the switch within <strong>3 mm inclusive</strong> of maximum now complete at maximum without losing reference. Earlier hits retain <code>LIMIT_HIGH</code>.</li><li>Already-HIGH maximum commands near the endpoint report DONE without moving.</li><li>Completed unreferenced jogs return to <code>STOPPED</code> once both axes stop.</li><li>Added <code>usb<em>serial</em>jtag<em>vfs</em>use_driver()</code> after driver installation, verified against the installed v5.5 header.</li><li>Updated all five requested stale file comments.</li></ul>
+<h3>Files changed</h3>
+<ul><li><code>firmware/platforms/esp32/motion_port.c</code></li><li><code>firmware/platforms/esp32/board_port.c</code></li><li><code>firmware/services/control.c</code></li><li><code>firmware/services/control.h</code></li><li><code>firmware/services/inputs.h</code></li><li><code>firmware/services/settings.h</code></li><li><code>firmware/configs/app_config.h</code></li></ul>
+<h3>Later bench checks</h3>
+<ol><li>Confirm unhomed jog completion reports <code>STOPPED</code>.</li><li>After homing, trigger each positive limit within 3 mm of maximum: expect DONE, maximum position, reference retained.</li><li>Trigger beyond that window: expect <code>LIMIT_HIGH</code>, <code>STOPPED</code>, reference lost.</li><li>With the switch already HIGH near maximum, command that maximum: expect DONE without stepping.</li><li>Check 1–4 HIGH samples do not stop motion; five consecutive samples do. Verify LOW resets qualification.</li><li>Repeat homing, concurrent-axis motion, and <code>stop</code>; check log and console output together.</li></ol>
+<p><strong>Validation:</strong> target compilation passed; host behavior tests and hardware timing checks have not run.</p></div>
+      </div>
+    </div>
+    </div>
+
+    <div class="export-footer">
+      Exported from CraftifAI &mdash; December 19, 2026 at 11:49 AM
+    </div>
+
+  </div>
+</body>
+</html>

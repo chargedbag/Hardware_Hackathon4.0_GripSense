@@ -1,0 +1,11 @@
+*.bin binary
+*.f3d binary
+*.stl binary
+*.gbr -text
+*.drl -text
+*.step binary
+*.STEP binary
+*.zip binary
+*.pdf binary
+*.png binary
+*.jpg binary

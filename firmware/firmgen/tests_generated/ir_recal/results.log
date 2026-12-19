@@ -1,0 +1,28 @@
+2026-12-19 09:40:56 > ?
+t0: top clear; t1: IR1 only; t2: IR2 only; t3: both top
+s0: side clear; s1: IR3 only; s2: IR4 only; s3: both side
+show save ?
+2026-12-19 09:40:58 > show
+t0=- t1=- t2=- t3=- s0=- s1=- s2=- s3=- mV
+2026-12-19 09:40:59 > show
+t0=- t1=- t2=- t3=- s0=- s1=- s2=- s3=- mV
+2026-12-19 09:50:17 > t0
+RESULT t0 ACCEPTED top=3260 min=3256 max=3266 side=3259 mV
+2026-12-19 09:52:48 > t1
+RESULT t1 ACCEPTED top=1156 min=1154 max=1160 side=3259 mV
+2026-12-19 09:53:41 > t2
+RESULT t2 ACCEPTED top=1161 min=1157 max=1162 side=1159 mV
+2026-12-19 09:56:19 > t3
+RESULT t3 ACCEPTED top=102 min=100 max=104 side=1159 mV
+2026-12-19 09:57:23 > s0
+RESULT s0 ACCEPTED top=3260 min=3256 max=3261 side=3259 mV
+2026-12-19 09:59:30 > s1
+RESULT s1 ACCEPTED top=3260 min=1143 max=1150 side=1148 mV
+2026-12-19 10:00:55 > s2
+RESULT s2 ACCEPTED top=1156 min=1156 max=1163 side=1159 mV
+2026-12-19 10:01:43 > s3
+RESULT s3 ACCEPTED top=1156 min=103 max=108 side=106 mV
+2026-12-19 10:01:44 > show
+t0=3260 t1=1156 t2=1161 t3=102 s0=3259 s1=1148 s2=1159 s3=106 mV
+2026-12-19 10:01:46 > save
+SAVED top=3260/1159/102 side=3259/1154/106

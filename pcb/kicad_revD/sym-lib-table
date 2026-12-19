@@ -1,0 +1,5 @@
+(sym_lib_table
+  (version 7)
+  (lib (name "carrier")(type "KiCad")(uri "${KIPRJMOD}/carrier.kicad_sym")(options "")(descr "Project-local carrier symbols"))
+  (lib (name "pcbcupid")(type "KiCad")(uri "${KIPRJMOD}/pcbcupid.kicad_sym")(options "")(descr "Project-local PCB Cupid symbols"))
+)

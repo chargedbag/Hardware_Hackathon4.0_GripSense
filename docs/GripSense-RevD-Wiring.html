@@ -1,0 +1,55 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>GripSense • Rev D wiring</title>
+<style>body{font:16px/1.5 system-ui;background:#edf3f6;color:#142e45;margin:3% auto;padding:0 3%;max-width:1020px}section{background:white;border-radius:15px;margin:18px 0;padding:18px}small,b,h2{color:#076760}h1,h2{margin:5px 0}pre{overflow:auto;background:#132f43;color:#ebfafb;padding:16px;border-radius:10px;font:15px/1.6 Consolas,monospace}aside{padding:12px;border-left:4px solid #ca7624;background:#fff3de}table{border-collapse:collapse;width:100%}td,th{padding:7px;border-bottom:1px solid #cee0e5;text-align:left}th{background:#ddf1ee}tr{break-inside:avoid}a{color:#006d69}@media print{body{font-size:10pt;margin:0}section{padding:0}pre{white-space:pre-wrap;color:black;font-size:9pt}h2{break-after:avoid}pre,aside{break-inside:avoid}}</style>
+<small>GRIPSENSE &nbsp; / &nbsp; REV D &nbsp; / &nbsp; 17 DEC 2026</small><h1>GLYPH C5 wiring and jumper map</h1>
+<aside><strong>Prototype wiring proposal.</strong> The Rev D nets are fixed. The external harness still needs electrical tests. U1 numbers below are KiCad pad numbers. Use the GLYPH labels to locate them. Power off before moving jumpers.</aside>
+<style>.pins{min-width:570px;display:grid;grid-template-columns:1fr 88px 88px 1fr;font:14px/2 system-ui}.pins span{padding:2px 8px;border-bottom:1px solid #dae6ed}.pins span:nth-child(4n+1),.pins span:nth-child(4n+3){text-align:right}.pins strong{background:#123447;color:white;padding:2px 9px}.pins .jump{background:#d3f4eb;color:#02564d;font-weight:bold}.pins strong:nth-child(4n+3){text-align:right}.pins span:nth-child(4n+3){text-align:left}</style><section><h2>GLYPH C5 header map</h2>Component side up · USB-C at the bottom. The centre columns show board labels and the outer columns show U1 pad numbers. Green means an external signal jumper. Use the GPIO numbers in the tables below for firmware.<div style="overflow:auto"><div class="pins"><span class="">#28 · Lift IN4</span><strong>SCL</strong><strong>GND</strong><span class="">#16 · Common</span><span class="">#27 · Lift IN3</span><strong>SDA</strong><strong>TX</strong><span class="jump">#15 · Right QMC SDA</span><span class="">#26 · Servo PWM</span><strong>A1</strong><strong>RX</strong><span class="jump">#14 · Reader MISO</span><span class="jump">#25 · Reader SCK + IR1/2</span><strong>A2</strong><strong>MI</strong><span class="jump">#13 · Left QMC SDA</span><span class="jump">#24 · Reader MOSI + IR3/4</span><strong>A3</strong><strong>MO</strong><span class="">#12 · Jaw IN1</span><span class="">#23 · Servo sense</span><strong>A6</strong><strong>SCK</strong><span class="">#11 · Jaw IN2</span><span class="jump">#22 · Both QMC clocks</span><strong>D7</strong><strong>D27</strong><span class="">#10 · Jaw limit</span><span class="">#21 · Lift IN2</span><strong>D8</strong><strong>D26</strong><span class="">#9 · Lift limit</span><span class="">#20 · Lift IN1</span><strong>D9</strong><strong>D15</strong><span class="">#8 · Jaw IN3</span><span class="">#19 · Leave open</span><strong>USB</strong><strong>D10</strong><span class="">#7 · Jaw IN4</span><span class="">#18 · Leave open</span><strong>EN</strong><strong>D0</strong><span class="jump">#6 · IR5 after test</span><span class="">#17 · Leave open</span><strong>BAT</strong><strong>D28</strong><span class="jump">#5 · Reader SS</span><span class=""></span><strong> </strong><strong>GND</strong><span class="">#4 · Common</span><span class=""></span><strong> </strong><strong>3V3</strong><span class="">#3 · Sensor power</span><span class=""></span><strong> </strong><strong>3V3</strong><span class="">#2 · Spare</span><span class=""></span><strong> </strong><strong>RST</strong><span class="">#1 · Leave open</span></div></div><center><b>USB-C ↓ laptop</b></center><p>Follow printed labels when the carrier is rotated. MI, MO, SCK, SDA and SCL are reassigned in this design. RC522 SDA is the SPI select input.</p></section><section><h2>01 &nbsp; Power paths</h2>
+<pre>Laptop USB   ── GLYPH C5 ── U1.2 3V3 ──┬── RC522 3.3V
+                                       ├── Left and right QMC VCC
+                                       └── IR1 through IR5 VCC
+U1.4 or U1.16 GND ── common ground ─────── All eight sensor grounds
+
+Bench supply + ── J1.2 VBAT ── U2 IN+    MP1584 OUT+ ── TP1 +5V_MOT
+Bench supply − ── J1.1 GND  ── U2 IN−           OUT− ── TP2 GND
+TP1 rail ── M1.6 and M2.6 and J2.2       M1.5 and M2.5 ── GND
+J2.1 servo return ── shunt ── GND        TP3 ── R1 10k ── GPIO6</pre>
+Use a current-limited bench source at a nominal 7.4 V for J1. Verify the buck output is 5.0 V at TP1 against TP2 before attaching loads. Check both stepper voltage labels. Leave GLYPH BAT and VBUS disconnected from J1 and the motor rail. Do not assemble loose LiPos into an unprotected pack. C1 positive goes to VBAT, C2 positive to +5V_MOT, both negatives to GND. Verify footprints and polarity before soldering.
+<p>Fan out power through insulated soldered splices or a distribution strip. Check regulator current margin and measure 3V3 with Wi-Fi and all sensors active. Never feed 5 V to the sensor harness. If 3V3 sags, stop and use a suitably rated separate regulated sensor supply with common ground and isolated positive rails.</p></section>
+<section><h2>02 &nbsp; Existing PCB copper</h2>
+<table><tr><th>Connection in order</th><th>U1 pads</th><th>GPIO in order</th></tr>
+<tr><td>M1 lift IN1 to IN4</td><td>20, 21, 27, 28</td><td>9, 8, 4, 5</td></tr>
+<tr><td>M2 jaws IN1 to IN4</td><td>12, 11, 8, 7</td><td>24, 23, 15, 10</td></tr>
+<tr><td>J2.3 MG90S PWM</td><td>26</td><td>1</td></tr>
+<tr><td>Servo current via R1</td><td>23</td><td>6</td></tr>
+<tr><td>J3.2 lift NC</td><td>9</td><td>26</td></tr>
+<tr><td>J4.2 jaws open NC</td><td>10</td><td>27</td></tr></table>
+<p>Plug each 28BYJ-48 into its own ULN2003 socket. M1 and M2 pins 7 and 8 are bridged on the carrier. J2 pins 1, 2, 3 take brown return, red 5 V and orange signal respectively. Keep the brown lead on J2.1 to preserve sensing. GPIO6 measures the servo only.</p>
+For both switches connect COM to pin 3 and NC to pin 2. Leave pin 1 unused. R2 and R3 pull up to 3V3. HIGH means pressed or disconnected. Inhibit further motion into the stop. Verify the switch releases on controlled backoff before accepting home. Limit opposite travel by step count and timeout.</section>
+<section><h2>03 &nbsp; External jumper harness</h2>
+Use exposed header tails or solder insulated leads to the corresponding U1 pads. Check continuity with power removed. Route sensor wires away from motors. Leave slack for ±90° rotation.
+<pre>GLYPH label   U1 pad   GPIO    External destination
+A2              25       2 ─── RC522 SCK   + top pair below
+A3              24       3 ─── RC522 MOSI  + right pair below
+RX              14      12 ─── RC522 MISO
+D28              5      28 ─── RC522 SDA / SS ── 10k ── 3V3
+D7              22       7 ─┬─ Left QMC SCL
+                            └─ Right QMC SCL
+MI              13      25 ─── Left QMC SDA
+TX              15      11 ─── Right QMC SDA
+D0               6       0 ─── IR5 OUT only after GPIO0 check
+
+RC522 RST ── 10k ── 3V3        IRQ left open
+IR1 top reference OUT ── 10k ──┬── A2 / SCK
+IR2 top boundary  OUT ── 10k ──┘
+IR3 side reference OUT ─ 10k ──┬── A3 / MOSI
+IR4 side boundary  OUT ─ 10k ──┘</pre>
+<p>Each 10k denotes a separate resistor. Four for the IR branches and two for the reader plus R1 to R3 use nine of ten. Verify QMC pull-ups on all three lines. If missing, source suitable pull-ups before use. IR front view with emitters up and pins down reads OUT, GND, VCC from left to right.</p>
+<aside>GPIO0 is assigned onboard LED and battery functions in the Arduino variant. Check the actual board and isolation before attaching IR5. Disable UART0 logs and check TX startup behaviour. GPIO28 must stay HIGH at boot. Test startup with every sensor pattern. Do not use default SPI or I²C pins because several already drive motors.</aside></section>
+<section><h2>04 &nbsp; Bring up one function at a time</h2><ol>
+<li>Keep motors disconnected. Test each IR module at 3.3 V. Confirm the output levels with and without the cube. Verify GPIO0 follows IR5 reliably, including after reset. A failed check blocks automatic pickup.</li>
+<li>Test the RC522 alone with custom SPI mapping, reset pulled high and software reset. Then add each IR branch. Read the UID, finish SPI, raise SS, release SCK and MOSI as high impedance ADC inputs without pulls, allow settling and sample both groups. Restore SPI with SS high before selecting again.</li>
+<li>Record ADC bands with neither, either and both sensors triggered on each pair. Reject overlapping or unstable bands. Equal resistors cannot identify which sensor fired alone. Require an indexed corner and prove the boundary cannot trigger alone, or inspect individual outputs separately. If that fails, disable automatic classification. Never infer a reference hit from a single ambiguous reading.</li>
+<li>Drive both QMC sensors with synchronized software I²C, open drain with independent SDA acknowledgements. Check each separately and together. Calibrate both pads with motors running. Block lift on overrange, bad data or unbalanced grip.</li>
+<li>After a valid cloud decision, transfer the cube manually. Confirm clearance, home, verify IR5, close, check both grip readings, test lift, rotate to the calibrated destination, lower and release. Keep the animation independent. Slider mode moves empty jaws only.</li></ol>
+<b>Before loaded testing</b> verify jaw travel below 40 mm with compression allowance, lift torque and turntable clearance. Servo position and step counts are commands, not measured position.
+<p><a href="https://raw.githubusercontent.com/espressif/arduino-esp32/master/variants/pcbcupid_glyph_c5/pins_arduino.h">GLYPH aliases</a> · <a href="https://docs.espressif.com/projects/esp-hardware-design-guidelines/en/latest/esp32c5/schematic-checklist.html">ESP32-C5 startup</a> · <a href="https://www.nxp.com/docs/en/data-sheet/MFRC522.pdf">RC522</a></p></section></html>
+

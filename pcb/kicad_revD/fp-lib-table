@@ -1,0 +1,5 @@
+(fp_lib_table
+  (version 7)
+  (lib (name "carrier")(type "KiCad")(uri "${KIPRJMOD}/carrier.pretty")(options "")(descr "Project-local carrier footprints"))
+  (lib (name "pcbcupid")(type "KiCad")(uri "${KIPRJMOD}/pcbcupid.pretty")(options "")(descr "Project-local PCB Cupid footprints"))
+)

@@ -1,0 +1,159 @@
+** Drc report for test2.kicad_pcb **
+** Created on 2026-12-17T06:52:42 **
+** Report includes: Errors, Warnings, Exclusions **
+
+** Found 47 DRC violations **
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(91.3400 mm, 134.3000 mm): PCB text 'NO SIG GND' on F.Silkscreen
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(100.5400 mm, 134.3000 mm): PCB text 'NO SIG GND' on F.Silkscreen
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(59.5000 mm, 126.4000 mm): PCB text 'I-SENSE' on F.Silkscreen
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(60.0000 mm, 75.0000 mm): PCB text 'SET U2 TO 5.0V FIRST' on F.Silkscreen
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(68.7700 mm, 133.9000 mm): PCB text 'BRN' on F.Silkscreen
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(70.4000 mm, 55.9360 mm): PCB text '7.4V' on F.Silkscreen
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(71.3100 mm, 135.2500 mm): PCB text 'RED' on F.Silkscreen
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(73.8500 mm, 133.9000 mm): PCB text 'ORG' on F.Silkscreen
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(125.0000 mm, 134.0000 mm): PCB text 'REV D' on F.Silkscreen
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(130.0000 mm, 129.5000 mm): PCB text 'HORIZONTAL' on F.Silkscreen
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(138.0000 mm, 63.1000 mm): PCB text 'VERTICAL' on F.Silkscreen
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(103.0800 mm, 129.2000 mm): Reference field of J4
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(73.0000 mm, 55.9360 mm): Reference field of J1
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(75.9000 mm, 53.1360 mm): Footprint text of J1 (BAT+)
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(80.9800 mm, 53.1360 mm): Footprint text of J1 (BAT-)
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(111.7700 mm, 83.0650 mm): Reference field of M1
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(111.4700 mm, 70.5000 mm): Footprint text of M1 (IN1)
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(111.4700 mm, 73.0400 mm): Footprint text of M1 (IN2)
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(111.4700 mm, 75.5800 mm): Footprint text of M1 (IN3)
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(111.4700 mm, 78.1200 mm): Footprint text of M1 (IN4)
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(117.5000 mm, 92.7000 mm): Footprint text of M1 (-)
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(120.0400 mm, 92.7000 mm): Footprint text of M1 (+)
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(123.8500 mm, 92.7000 mm): Footprint text of M1 (ON)
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(95.3400 mm, 60.0460 mm): Reference field of U2
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(87.7400 mm, 57.8460 mm): Footprint text of U2 (IN-)
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(87.7400 mm, 62.2460 mm): Footprint text of U2 (IN+)
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(102.6400 mm, 57.8460 mm): Footprint text of U2 (OUT-)
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(102.6400 mm, 62.2460 mm): Footprint text of U2 (OUT+)
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(104.7000 mm, 80.0000 mm): Reference field of TP1
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(123.6000 mm, 57.0000 mm): Reference field of TP2
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(89.9500 mm, 117.8000 mm): Reference field of R2
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(82.3000 mm, 120.3000 mm): Reference field of R3
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(77.0000 mm, 124.9000 mm): Reference field of C2
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(73.6000 mm, 117.2000 mm): Reference field of R1
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(65.5000 mm, 131.5000 mm): Reference field of J2
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(111.7700 mm, 115.2650 mm): Reference field of M2
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(111.4700 mm, 102.7000 mm): Footprint text of M2 (IN1)
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(111.4700 mm, 105.2400 mm): Footprint text of M2 (IN2)
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(111.4700 mm, 107.7800 mm): Footprint text of M2 (IN3)
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(111.4700 mm, 110.3200 mm): Footprint text of M2 (IN4)
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(117.5000 mm, 124.9000 mm): Footprint text of M2 (-)
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(120.0400 mm, 124.9000 mm): Footprint text of M2 (+)
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(123.8500 mm, 124.9000 mm): Footprint text of M2 (ON)
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(99.0000 mm, 95.0000 mm): Reference field of U1
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(71.0000 mm, 61.6000 mm): Reference field of C1
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(71.1700 mm, 124.6000 mm): Reference field of TP3
+[text_thickness]: Text thickness out of range (board setup constraints silk text thickness min thickness 0.7520 mm; actual 0.1500 mm)
+    Rule: board setup constraints silk text thickness; warning
+    @(93.8800 mm, 129.2000 mm): Reference field of J3
+
+** Found 0 unconnected pads **
+
+** Found 0 Footprint errors **
+
+** Ignored checks **
+    - Footprint has no courtyard defined
+    - Footprint doesn't match symbol's footprint filters
+    - PTH inside courtyard
+    - NPTH inside courtyard
+    - Footprint component type doesn't match footprint pads
+
+** End of Report **

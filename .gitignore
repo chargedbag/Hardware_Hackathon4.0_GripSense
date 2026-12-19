@@ -1,0 +1,5 @@
+node_modules/
+*.lck
+*.kicad_prl
+.DS_Store
+Thumbs.db

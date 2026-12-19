@@ -1,0 +1,126 @@
+(footprint "Battery_Pads_5.08mm"
+	(version 20260206)
+	(generator "pcbnew")
+	(layer "F.Cu")
+	(uuid "297ac48f-98cf-4a7e-a27e-874931c405a7")
+	(descr "Battery wire pads, 1.6 mm holes; a 5.08 mm screw terminal also fits")
+	(property "Reference" "J1"
+		(at -2.9 0 0)
+		(layer "F.SilkS")
+		(uuid "9332e872-2f01-47ad-8f78-9611eb389732")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Value" "7.4V BATTERY"
+		(at -2.9 1.5 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "77341ed8-3aab-49d7-9ffd-76bc0ffc546b")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Datasheet" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "97b91b56-1fe7-4894-b11f-306eb0524bcb")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(property "Description" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "44d46b0b-4078-4cdc-9635-2b7f86061a13")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(attr through_hole)
+	(duplicate_pad_numbers_are_jumpers no)
+	(fp_rect
+		(start -2.05 -2.05)
+		(end 7.13 2.05)
+		(stroke
+			(width 0.12)
+			(type solid)
+		)
+		(fill no)
+		(layer "F.SilkS")
+		(uuid "40c8f2d2-0dac-459e-adb6-440c3991124a")
+	)
+	(fp_rect
+		(start -2.3 -2.3)
+		(end 7.38 2.3)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(fill no)
+		(layer "F.CrtYd")
+		(uuid "36b6b17e-6b1f-4ebc-8679-e644eaf56ff6")
+	)
+	(fp_text user "BAT+"
+		(at 0 -2.8 0)
+		(layer "F.SilkS")
+		(uuid "dc1abe04-d6af-4290-9b3d-9195fb1b5bd2")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.15)
+			)
+		)
+	)
+	(fp_text user "BAT-"
+		(at 5.08 -2.8 0)
+		(layer "F.SilkS")
+		(uuid "021471bc-b540-4ce0-a491-4f6d4bfc883a")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.15)
+			)
+		)
+	)
+	(pad "1" thru_hole circle
+		(at 5.08 0)
+		(size 3.6 3.6)
+		(drill 1.6)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(uuid "c6bbada7-b4b1-4a9c-bdbd-f1fd4f899c9e")
+	)
+	(pad "2" thru_hole rect
+		(at 0 0)
+		(size 3.6 3.6)
+		(drill 1.6)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(teardrops
+			(best_length_ratio 0.5)
+			(max_length 1)
+			(best_width_ratio 1)
+			(max_width 2)
+			(curved_edges no)
+			(filter_ratio 0.9)
+			(enabled yes)
+			(allow_two_segments yes)
+			(prefer_zone_connections yes)
+		)
+		(uuid "2d60ab6c-88a2-47cf-9f79-d4902b84b5ef")
+	)
+	(embedded_fonts no)
+)

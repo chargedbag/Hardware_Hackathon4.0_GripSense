@@ -1,0 +1,1897 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Read docs/FIRMWARE_RULES.md, docs/PIN_MAP.md, docs/BOARD_BEHAVIOUR.md and docs/PROTOCOL.md first and follow them exactly. Keep all existing motion, servo, console and network behaviour working.
+
+PART A. Add the rfid module: an RC522 driver on SPI with the custom pins in PIN_MAP.md.
+A1. SPI mode 0, start at 1 MHz. RST is tied high, so use the soft reset. IRQ is not connected, so poll with timeouts. Check the version register at start-up and report it. A missing reader must not stop the motors, console or network from working.
+A2. Support MIFARE Classic 1K: request, anticollision with full UID length, select, authenticate sector 1 with key A FFFFFFFFFFFF, read and write blocks 4, 5 and 6 only. The write function must refuse every other block number.
+A3. `write_tag`: write three blocks, read them back, compare. Errors NO_TAG, WRITE_FAIL, BAD_ARG. `read_tag`: return uid and blocks. Use the exact formats in PROTOCOL.md. Answer within 1.5 s, including all retries.
+A4. After each operation: halt the tag, stop crypto, antenna off, SS HIGH.
+A5. All reader work runs in one sensor task with its own queue. It never blocks motion, the HTTP task or the heartbeat. A reply for an older connection must not go to a newer client. Refuse a second request with BUSY while one is running.
+A6. Console: `rfid info`, `rfid read`, `rfid test` (write a test pattern to blocks 4-6, verify, then restore the old content, and say clearly if the restore failed).
+
+PART B. Add the arch_ir module. The four arch IR sensors share GPIO2 and GPIO3 with the RC522, as described in PIN_MAP.md.
+B1. Use one mutex for these pins. Sampling: wait for SPI to finish, SS HIGH, release both pins to high impedance without pulls, settle 5 ms, average 32 ADC readings per pin with the ADC calibration, then restore SPI with SS HIGH. Restore SPI on every error path too.
+B2. Decode each pin into 0, 1 or 2 sensors blocked, then into w1, w2, s1, s2 exactly as PIN_MAP.md says.
+B3. Console `arch cal &lt;top|side&gt; &lt;0|1|2&gt;` records the voltage for that number of blocked sensors. Save in NVS, put thresholds halfway between, and refuse a calibration where two levels are closer than 300 mV.
+B4. Console `arch read` shows millivolts and the decoded result.
+B5. `measure` takes 3 samples in the sensor task. If they disagree or no calibration exists, answer ok=false with err &quot;IR_UNSTABLE&quot;. Otherwise return w1, w2, s1, s2 in the ack.
+B6. Update ir in the heartbeat only from the last sample, and send null before the first good sample. Do not sample the arch all the time.
+
+Use your file editing tools for changes, not shell scripts. Build it and fix all errors. Then stop, list the files you changed and give me the test steps. Do not flash. This plan is approved, so start coding without asking me to confirm it. Ask only if the documents conflict.
+ — CraftifAI Export</title>
+  <style>
+  /* ── Reset & base ──────────────────────────────────────────────── */
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html { font-size: 15px; }
+  body {
+    background: #0d1117;
+    color: #e2e8f0;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    line-height: 1.65;
+    min-height: 100vh;
+  }
+  a { color: #3ec6ff; }
+
+  /* ── Page wrapper ───────────────────────────────────────────────── */
+  .page { max-width: 860px; margin: 0 auto; padding: 32px 20px 80px; }
+
+  /* ── Header ─────────────────────────────────────────────────────── */
+  .export-header {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 20px 24px;
+    background: linear-gradient(135deg, #161b22 0%, #0d1117 100%);
+    border: 1px solid rgba(62,198,255,.22);
+    border-radius: 12px;
+    margin-bottom: 32px;
+    box-shadow: 0 0 24px rgba(62,198,255,.06);
+  }
+  .brand-logo {
+    width: 40px; height: 40px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, #3ec6ff 0%, #01fc4c 100%);
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 800; font-size: 18px; color: #0d1117; flex-shrink: 0;
+  }
+  .brand-name { font-size: 1.05rem; font-weight: 700; color: #3ec6ff; letter-spacing: .04em; }
+  .chat-title { font-size: 1.15rem; font-weight: 600; color: #e2e8f0; margin-top: 2px; }
+  .meta { font-size: .78rem; color: #64748b; margin-top: 4px; }
+  .meta span { margin-right: 12px; }
+
+  /* ── Messages ───────────────────────────────────────────────────── */
+  .messages {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+  .msg { display: flex; align-items: flex-start; gap: 12px; width: 100%; }
+
+  /* Avatars */
+  .msg-avatar {
+    flex-shrink: 0;
+    width: 34px; height: 34px;
+    border-radius: 8px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: .72rem; font-weight: 700; letter-spacing: .03em;
+  }
+  .user-avatar { background: rgba(62,198,255,.15); color: #3ec6ff; border: 1px solid rgba(62,198,255,.3); order: 2; }
+  .assistant-avatar { background: rgba(1,252,76,.1); color: #01fc4c; border: 1px solid rgba(1,252,76,.25); }
+
+  /* Bubbles */
+  .msg-bubble {
+    max-width: 78%;
+    padding: 12px 16px;
+    border-radius: 12px;
+    font-size: .92rem;
+  }
+  .user-msg { flex-direction: row-reverse; }
+  .user-bubble {
+    background: #1a2233;
+    border: 1px solid rgba(62,198,255,.2);
+    border-radius: 12px 4px 12px 12px;
+  }
+  .assistant-bubble {
+    background: #141a23;
+    border: 1px solid rgba(255,255,255,.07);
+    border-radius: 4px 12px 12px 12px;
+  }
+
+  /* Tool / diff / plain messages (full-width) */
+  .tool-msg, .diff-msg, .plain-msg { flex-direction: column; padding-left: 46px; }
+  .plain-bubble {
+    background: #0f1925; border: 1px solid rgba(255,255,255,.06);
+    border-radius: 8px; padding: 10px 14px; font-size:.88rem; color:#94a3b8;
+  }
+
+  /* ── Inline text ────────────────────────────────────────────────── */
+  .msg-text p { margin-bottom: .5em; }
+  .msg-text p:last-child { margin-bottom: 0; }
+  .msg-text h1,.msg-text h2,.msg-text h3,.msg-text h4,.msg-text h5,.msg-text h6 {
+    margin: .6em 0 .3em; line-height: 1.3;
+    color: #e2e8f0;
+  }
+  .msg-text ul, .msg-text ol { padding-left: 1.4em; margin-bottom: .5em; }
+  .msg-text li { margin-bottom: .2em; }
+  .msg-text blockquote {
+    border-left: 3px solid rgba(62,198,255,.4);
+    padding-left: 12px; margin: .5em 0;
+    color: #94a3b8; font-style: italic;
+  }
+  .msg-text hr { border: none; border-top: 1px solid rgba(255,255,255,.1); margin:.75em 0; }
+  .msg-text code {
+    background: rgba(255,255,255,.08);
+    border-radius: 4px; padding: 1px 5px;
+    font-family: 'Cascadia Code','Fira Code',Consolas,monospace;
+    font-size: .87em; color: #3ec6ff;
+  }
+  .msg-text strong { color: #f8fafc; font-weight: 600; }
+  .msg-text em { color: #94a3b8; }
+  .msg-text a { color: #3ec6ff; }
+
+  /* ── Code blocks ────────────────────────────────────────────────── */
+  .code-block {
+    background: #0a0e14;
+    border: 1px solid rgba(62,198,255,.12);
+    border-radius: 8px;
+    padding: 14px 16px;
+    overflow-x: auto;
+    margin: 8px 0 4px;
+    font-family: 'Cascadia Code','Fira Code',Consolas,monospace;
+    font-size: .84rem;
+    line-height: 1.55;
+    white-space: pre;
+    color: #cdd6f4;
+  }
+  .code-block code { background: none; padding: 0; border-radius: 0; color: inherit; font-size: inherit; }
+
+  /* ── Tool calls ─────────────────────────────────────────────────── */
+  .tool-call, .tool-result, .reasoning, .diff-details {
+    background: #10161e;
+    border: 1px solid rgba(255,255,255,.07);
+    border-radius: 8px;
+    padding: 2px 0;
+    margin: 4px 0;
+    font-size: .88rem;
+  }
+  .tool-call summary, .tool-result summary, .reasoning summary, .diff-details summary {
+    cursor: pointer;
+    padding: 9px 14px;
+    color: #94a3b8;
+    user-select: none;
+    list-style: none;
+    display: flex; align-items: center; gap: 6px;
+  }
+  .tool-call summary::-webkit-details-marker,
+  .tool-result summary::-webkit-details-marker,
+  .reasoning summary::-webkit-details-marker,
+  .diff-details summary::-webkit-details-marker { display: none; }
+  .tool-call[open] summary,
+  .tool-result[open] summary,
+  .reasoning[open] summary,
+  .diff-details[open] summary { color: #e2e8f0; }
+  .tool-ok summary { color: #4ade80; }
+  .tool-failed summary { color: #f87171; }
+  .reasoning summary { color: #a78bfa; }
+  .reasoning-body { padding: 8px 14px 12px; font-size:.86rem; color:#94a3b8; }
+
+  /* ── Diff ───────────────────────────────────────────────────────── */
+  .diff-chunk { margin: 8px 14px 12px; }
+  .diff-header { font-size:.82rem; color:#64748b; margin-bottom:6px; }
+  .diff-body { font-family:'Cascadia Code','Fira Code',Consolas,monospace; font-size:.83rem; }
+  .diff-remove { background: rgba(248,113,113,.1); color:#fca5a5; padding:0 6px; }
+  .diff-add    { background: rgba(74,222,128,.08); color:#86efac; padding:0 6px; }
+  .diff-note {
+    margin-top: 6px; padding: 6px 10px;
+    background: #0f1925; border: 1px solid rgba(255,255,255,.06);
+    border-left: 3px solid rgba(62,198,255,.4); border-radius: 6px;
+  }
+  .diff-note-label { font-size:.74rem; color:#64748b; margin-bottom:2px; }
+  .diff-note-body {
+    font-family:'Cascadia Code','Fira Code',Consolas,monospace; font-size:.8rem;
+    color:#94a3b8; white-space: pre-wrap; word-break: break-word;
+  }
+
+  /* ── Image note ─────────────────────────────────────────────────── */
+  .img-note { margin-top: 6px; font-size: .82rem; color: #64748b; }
+
+  /* ── Footer ─────────────────────────────────────────────────────── */
+  .category-summary {
+    margin-top: 20px;
+    padding: 14px 16px;
+    border: 1px solid rgba(74,222,128,.35);
+    border-radius: 10px;
+    background: rgba(74,222,128,.06);
+    font-size: .86rem;
+  }
+  .category-summary .cs-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-weight: 600; margin-bottom: 6px; }
+  .category-summary .cs-muted { color: #94a3b8; }
+  .category-summary > div { margin-top: 4px; }
+  .category-summary .code-block { margin-top: 6px; }
+  .export-footer {
+    margin-top: 48px;
+    text-align: center;
+    font-size: .76rem;
+    color: #334155;
+  }
+</style>
+</head>
+<body>
+  <div class="page">
+
+    <div class="export-header">
+      <div class="brand-logo">C</div>
+      <div>
+        <div class="brand-name">CraftifAI</div>
+        <div class="chat-title">Read docs/FIRMWARE_RULES.md, docs/PIN_MAP.md, docs/BOARD_BEHAVIOUR.md and docs/PROTOCOL.md first and follow them exactly. Keep all existing motion, servo, console and network behaviour working.
+
+PART A. Add the rfid module: an RC522 driver on SPI with the custom pins in PIN_MAP.md.
+A1. SPI mode 0, start at 1 MHz. RST is tied high, so use the soft reset. IRQ is not connected, so poll with timeouts. Check the version register at start-up and report it. A missing reader must not stop the motors, console or network from working.
+A2. Support MIFARE Classic 1K: request, anticollision with full UID length, select, authenticate sector 1 with key A FFFFFFFFFFFF, read and write blocks 4, 5 and 6 only. The write function must refuse every other block number.
+A3. `write_tag`: write three blocks, read them back, compare. Errors NO_TAG, WRITE_FAIL, BAD_ARG. `read_tag`: return uid and blocks. Use the exact formats in PROTOCOL.md. Answer within 1.5 s, including all retries.
+A4. After each operation: halt the tag, stop crypto, antenna off, SS HIGH.
+A5. All reader work runs in one sensor task with its own queue. It never blocks motion, the HTTP task or the heartbeat. A reply for an older connection must not go to a newer client. Refuse a second request with BUSY while one is running.
+A6. Console: `rfid info`, `rfid read`, `rfid test` (write a test pattern to blocks 4-6, verify, then restore the old content, and say clearly if the restore failed).
+
+PART B. Add the arch_ir module. The four arch IR sensors share GPIO2 and GPIO3 with the RC522, as described in PIN_MAP.md.
+B1. Use one mutex for these pins. Sampling: wait for SPI to finish, SS HIGH, release both pins to high impedance without pulls, settle 5 ms, average 32 ADC readings per pin with the ADC calibration, then restore SPI with SS HIGH. Restore SPI on every error path too.
+B2. Decode each pin into 0, 1 or 2 sensors blocked, then into w1, w2, s1, s2 exactly as PIN_MAP.md says.
+B3. Console `arch cal &lt;top|side&gt; &lt;0|1|2&gt;` records the voltage for that number of blocked sensors. Save in NVS, put thresholds halfway between, and refuse a calibration where two levels are closer than 300 mV.
+B4. Console `arch read` shows millivolts and the decoded result.
+B5. `measure` takes 3 samples in the sensor task. If they disagree or no calibration exists, answer ok=false with err &quot;IR_UNSTABLE&quot;. Otherwise return w1, w2, s1, s2 in the ack.
+B6. Update ir in the heartbeat only from the last sample, and send null before the first good sample. Do not sample the arch all the time.
+
+Use your file editing tools for changes, not shell scripts. Build it and fix all errors. Then stop, list the files you changed and give me the test steps. Do not flash. This plan is approved, so start coding without asking me to confirm it. Ask only if the documents conflict.
+</div>
+        <div class="meta">
+          <span>🤖 local_openai_proxy/gpt-6.1-sol</span>
+          <span>📅 Started Dec 18, 2026</span>
+          <span>💬 23 messages</span>
+          <span>📤 Exported December 19, 2026 at 11:48 AM</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="messages">
+      
+    <div class="msg user-msg">
+      <div class="msg-avatar user-avatar">U</div>
+      <div class="msg-bubble user-bubble">
+        <div class="msg-text">Read docs/FIRMWARE_RULES.md, docs/PIN_MAP.md, docs/BOARD_BEHAVIOUR.md and docs/PROTOCOL.md first and follow them exactly. Keep all existing motion, servo, console and network behaviour working.<br><br>PART A. Add the rfid module: an RC522 driver on SPI with the custom pins in PIN_MAP.md.<br>A1. SPI mode 0, start at 1 MHz. RST is tied high, so use the soft reset. IRQ is not connected, so poll with timeouts. Check the version register at start-up and report it. A missing reader must not stop the motors, console or network from working.<br>A2. Support MIFARE Classic 1K: request, anticollision with full UID length, select, authenticate sector 1 with key A FFFFFFFFFFFF, read and write blocks 4, 5 and 6 only. The write function must refuse every other block number.<br>A3. `write_tag`: write three blocks, read them back, compare. Errors NO_TAG, WRITE_FAIL, BAD_ARG. `read_tag`: return uid and blocks. Use the exact formats in PROTOCOL.md. Answer within 1.5 s, including all retries.<br>A4. After each operation: halt the tag, stop crypto, antenna off, SS HIGH.<br>A5. All reader work runs in one sensor task with its own queue. It never blocks motion, the HTTP task or the heartbeat. A reply for an older connection must not go to a newer client. Refuse a second request with BUSY while one is running.<br>A6. Console: `rfid info`, `rfid read`, `rfid test` (write a test pattern to blocks 4-6, verify, then restore the old content, and say clearly if the restore failed).<br><br>PART B. Add the arch_ir module. The four arch IR sensors share GPIO2 and GPIO3 with the RC522, as described in PIN_MAP.md.<br>B1. Use one mutex for these pins. Sampling: wait for SPI to finish, SS HIGH, release both pins to high impedance without pulls, settle 5 ms, average 32 ADC readings per pin with the ADC calibration, then restore SPI with SS HIGH. Restore SPI on every error path too.<br>B2. Decode each pin into 0, 1 or 2 sensors blocked, then into w1, w2, s1, s2 exactly as PIN_MAP.md says.<br>B3. Console `arch cal &lt;top|side&gt; &lt;0|1|2&gt;` records the voltage for that number of blocked sensors. Save in NVS, put thresholds halfway between, and refuse a calibration where two levels are closer than 300 mV.<br>B4. Console `arch read` shows millivolts and the decoded result.<br>B5. `measure` takes 3 samples in the sensor task. If they disagree or no calibration exists, answer ok=false with err &quot;IR_UNSTABLE&quot;. Otherwise return w1, w2, s1, s2 in the ack.<br>B6. Update ir in the heartbeat only from the last sample, and send null before the first good sample. Do not sample the arch all the time.<br><br>Use your file editing tools for changes, not shell scripts. Build it and fix all errors. Then stop, list the files you changed and give me the test steps. Do not flash. This plan is approved, so start coding without asking me to confirm it. Ask only if the documents conflict.<br></div>
+        
+      </div>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>mcu_project</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;operation&quot;: &quot;validate&quot;,
+  &quot;project_name&quot;: &quot;&quot;,
+  &quot;template&quot;: &quot;&quot;,
+  &quot;target&quot;: &quot;&quot;,
+  &quot;if_exists&quot;: &quot;&quot;,
+  &quot;project_path&quot;: &quot;C:\\Users\\Saiaravindhan\\craftifai-workspace\\gripsense&quot;,
+  &quot;filter&quot;: &quot;&quot;,
+  &quot;reference_examples&quot;: &quot;&quot;,
+  &quot;capability&quot;: &quot;&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>✓ Project &#39;C:\Users\Saiaravindhan\craftifai-workspace\gripsense&#39; is valid (standard layout).
+
+TARGET: the recorded board is pcbcupid-glyph-c5 (the session&#39;s active board), which does not match any MCU family FirmGen recognises by name.
+The code itself does, though — this tree carries main/ (esp32), an sdkconfig (esp32). Work can proceed on that basis. Tell the user we could not place the board NAME and ask for the MCU part number if it matters; do not tell them the board is unsupported, because we have not established that.
+
+PROJECT PROFILE: 750 translation units from build/compile_commands.json
+24 source files across 6 directories.
+Layer roles named for 5 of 6 source directories.
+
+Mapped:
+  firmware/bsp -&gt; bsp (name match only)
+  firmware/configs -&gt; configs (name match only)
+  firmware/interfaces -&gt; interfaces (name match only)
+  firmware/platforms/esp32 -&gt; platforms (name match only)
+  firmware/services -&gt; services (name match only)
+
+UNMAPPED — real source we will read, whose architectural role is unknown.
+These are not empty and not excluded; nothing has guessed a role for them:
+  main
+
+Excluded:
+  build (build output)
+  managed_components (Espressif or a registry component&#39;s tree, not this project&#39;s)
+
+→ TELL THE USER THIS, in your own words, in your next message and before doing anything else: what kind of project this is, whether FirmGen can work on it, and what you need from them if anything. Do not silently continue.</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>cat</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;paths&quot;: &quot;C:\\Users\\Saiaravindhan\\craftifai-workspace\\gripsense\\docs\\FIRMWARE_RULES.md,C:\\Users\\Saiaravindhan\\craftifai-workspace\\gripsense\\docs\\PIN_MAP.md,C:\\Users\\Saiaravindhan\\craftifai-workspace\\gripsense\\docs\\BOARD_BEHAVIOUR.md,C:\\Users\\Saiaravindhan\\craftifai-workspace\\gripsense\\docs\\PROTOCOL.md&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>Paths found:
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\docs\PIN_MAP.md
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\docs\BOARD_BEHAVIOUR.md
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\docs\PROTOCOL.md
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\docs\FIRMWARE_RULES.md
+</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>tree</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:\\Users\\Saiaravindhan\\craftifai-workspace\\gripsense\\firmware&quot;,
+  &quot;use_ast&quot;: false
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>/
+  /
+    Users/
+      Saiaravindhan/
+        craftifai-workspace/
+          gripsense/
+            firmware/
+              bsp/
+                pins.h
+              configs/
+                app_config.h
+              interfaces/
+                board_port.h
+                control_port.h
+              platforms/
+                esp32/
+                  board_port.c
+                  motion_internal.h
+                  control_port.c
+                  motion_port.c
+                  inputs.c
+                  servo.c
+                  net.c
+              services/
+                control.c
+                arch_ir.h
+                motion.h
+                console.h
+                settings.h
+                net.h
+                inputs.h
+                control.h
+                pads.h
+                rfid.h
+                servo.h
+                console.c
+              docs/
+                overview.md</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>cat</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;paths&quot;: &quot;firmware/services/rfid.h,firmware/services/arch_ir.h,firmware/services/console.c,firmware/platforms/esp32/net.c,firmware/services/control.c,firmware/configs/app_config.h,firmware/bsp/pins.h,firmware/platforms/esp32/board_port.c,firmware/services/settings.h,main/entry.c&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>Paths found:
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\rfid.h
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\bsp\pins.h
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\settings.h
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\console.c
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\board_port.c
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\arch_ir.h
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\net.c
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\control.c
+
+Problems:
+The path &quot;firmware\\configs\\app_config.h&quot; is ambiguous. It could be interpreted as:
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\serial_bringup\firmware\configs\app_config.h
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\configs\app_config.h
+
+The path &quot;C:\\Users\\Saiaravindhan\\craftifai-workspace\\gripsense\\serial_bringup\\main\\entry.c&quot; was not found on disk.
+</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>strategic_planning</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;important_paths&quot;: &quot;docs/FIRMWARE_RULES.md,docs/PIN_MAP.md,docs/BOARD_BEHAVIOUR.md,docs/PROTOCOL.md,firmware/platforms/esp32/net.c,firmware/platforms/esp32/board_port.c,firmware/services/rfid.h,firmware/services/arch_ir.h&quot;,
+  &quot;mode&quot;: &quot;plan&quot;,
+  &quot;focus&quot;: &quot;&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code># Plan
+## Plan
+This is an existing ESP-IDF C project targeting the confirmed ESP32-C5; FirmGen can work with it despite the board-name recognition gap. No additional MCU identification or wiring questions are needed from the supplied pin map.
+
+1. **t1 — Inspect the authoritative documents and actual project root.** Read the four required documents and `sources/PRD.pdf.txt`, then inspect initialization, component registration, configuration, service interfaces and existing tests. Resolve the root-versus-`serial_bringup` ambiguity without modifying the duplicate tree. Preserve working motion, servo, USB console and network behavior; do not reintroduce the dropped slider demo.
+2. **t2 — Establish a baseline build.** Run plain `idf.py build` in the existing project with ESP-IDF v5.5.0. Record pre-existing problems and verify ESP32-C5, 4 MB flash, no PSRAM and USB-only console configuration.
+3. **t3 — Decide the supported SPI/ADC ownership implementation.** After inspecting the installed C5 headers and baseline build, select and compile-check the supported shared-pin handoff and ADC calibration APIs. Do not guess GPIO-matrix calls, SPI host availability or ADC calibration support.
+4. **t4 — Implement the sensor-task request coordinator.** Add one sensor worker, one bounded request queue, atomic single-operation admission, bounded result delivery and immutable request identity. All RFID and arch acquisition/calibration work goes through this worker. Default to one admitted operation across console and WebSocket callers; reject overlapping requests with BUSY. Keep sensor priority below motion/control and do not assume a second CPU core.
+5. **t5 — Implement the shared SPI/ADC pin guard.** Use exactly one mutex for GPIO2/GPIO3. Use GPIO2 SCK, GPIO3 MOSI, GPIO12 MISO and software-controlled GPIO28 SS, with mode 0 at 1 MHz. Preload SS HIGH before enabling its output. Drain transfers before releasing the shared pins, and restore SPI with SS HIGH on every sampling exit path. Never touch GPIO0 as an output, GPIO13/14 as peripherals or GPIO16–22.
+6. **t6 — Implement the RC522 transport and tag selection.** Add soft reset, bounded polling, startup version reporting, CRC/BCC checks, cascade-level anticollision and selection, full UID handling, sector-1 Key A authentication and guarded block access. Missing or failed hardware remains a nonfatal sensor status.
+7. **t7 — Implement RFID operations and diagnostics.** Read blocks 4–6; write only blocks 4–6 and verify all three by reading back. Preserve the selected UID across retries. Map errors exactly to the requested protocol. Every exit attempts halt, crypto shutdown, antenna off and SS HIGH. Implement the destructive console test with complete backup, verification and same-tag restoration, clearly reporting restoration failure.
+8. **t8 — Implement calibrated arch acquisition and decoding.** Under the shared-pin guard, release GPIO2/GPIO3 without pulls, wait at least 5 ms and average 32 calibrated ADC readings per pin. Decode counts and booleans exactly as `PIN_MAP.md` specifies. `measure` takes three complete samples and succeeds only when the decoded results agree and both pairs are calibrated; otherwise return IR_UNSTABLE. No background arch sampling.
+9. **t9 — Implement persistent arch calibration.** Capture each requested top/side level in the sensor task, validate all known pairwise separations are at least 300 mV and persist versioned, validated calibration records in NVS. Compute midpoint thresholds from measured levels, retaining their count labels so either electrical polarity works. Preserve old calibration on validation or persistence failure; never erase Wi-Fi credentials to recover calibration storage.
+10. **t10 — Integrate asynchronous WebSocket requests and cached heartbeat data.** Replace the RFID/measure placeholders in `websocket()` and extend queued replies for UID, blocks and booleans. Avoid the generic immediate ACK for accepted asynchronous commands. Carry the original numeric ID and connection generation through completion and check generation again immediately before sending. Use a 1.2 s sensor-operation budget measured from frame acceptance, leaving room for cleanup and prompt HTTP-task delivery within the 1.5 s ACK requirement. Keep the 200 ms heartbeat independent of sensor work; publish cached arch values only, with null arch fields before a valid sample and the existing independent jaw field unchanged.
+11. **t11 — Integrate startup and asynchronous console commands.** Extend `dispatch_command()`, help and status output for `rfid info`, `rfid read`, `rfid test`, `arch cal` and `arch read`. Drain bounded worker results through the existing USB-console owner rather than printing from the worker. Initialize the sensor service without making reader/ADC failures fatal to motors, console or networking, and preserve reset motor-off behavior.
+12. **t12 — Add regression and fault-injection coverage.** Exercise protocol validation, deadline boundaries, connection replacement, queue saturation, UID cascades, block-write protection, restoration failure, calibration persistence, unstable measurements and SPI restoration on injected errors. Validate that motion/control and heartbeat paths never wait on the sensor mutex or reader operations.
+13. **t13 — Build, fix and stop without flashing.** Run plain `idf.py build`, fix every error and warning in project-owned changed code, review the final diff and report the actual changed files plus concise automated and hardware test steps. Hardware tests are instructions for later authorized execution, not permission to flash.
+
+**Alternatives:** If supported live SPI pin detachment cannot be verified, use a bounded drain/remove-device/free-bus and reinitialize sequence under the same mutex, keeping manual SS HIGH throughout; do not use guessed register or GPIO-matrix operations. If calibrated ADC conversion is unavailable, keep arch data invalid and return IR_UNSTABLE while RFID and existing services continue. If restoring SPI fails, leave SS HIGH and report a recoverable sensor fault rather than continuing on an uncertain bus. If the repository lacks a test harness, add narrowly scoped pure-logic and mocked-driver tests and provide explicit hardware test instructions; do not flash to obtain evidence.
+
+🗂️ Seeded the task list with 13 step(s) — track progress with the `task_list` tool.</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>cat</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;paths&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/configs/app_config.h,C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/services/net.h,C:/Users/Saiaravindhan/craftifai-workspace/gripsense/CMakeLists.txt&quot;
+}</code></pre>
+        </details>
+
+        <details class="tool-call">
+          <summary>🔧 <strong>mcu_project</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;operation&quot;: &quot;list_examples&quot;,
+  &quot;project_name&quot;: &quot;&quot;,
+  &quot;template&quot;: &quot;&quot;,
+  &quot;target&quot;: &quot;&quot;,
+  &quot;if_exists&quot;: &quot;&quot;,
+  &quot;project_path&quot;: &quot;&quot;,
+  &quot;filter&quot;: &quot;spi_master&quot;,
+  &quot;reference_examples&quot;: &quot;&quot;,
+  &quot;capability&quot;: &quot;&quot;
+}</code></pre>
+        </details>
+
+        <details class="tool-call">
+          <summary>🔧 <strong>mcu_build</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;operation&quot;: &quot;build&quot;,
+  &quot;project_path&quot;: &quot;C:\\Users\\Saiaravindhan\\craftifai-workspace\\gripsense&quot;,
+  &quot;target&quot;: &quot;esp32c5&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>✓ Built successfully in 2.1s
+Suggested next steps:
+- esp32_device (Flash the built firmware to device)</code></pre>
+      </details>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>Paths found:
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\configs\app_config.h
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\CMakeLists.txt
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\services\net.h
+</code></pre>
+      </details>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>✓ Found 2 ESP-IDF examples in 1 categories
+Recommended for &#39;spi_master&#39;: peripherals/spi_master/hd_eeprom. Pass these to `esp32_project create` as reference_examples=&quot;peripherals/spi_master/hd_eeprom&quot; (template=&#39;standard&#39;) to AUTO-APPLY their REQUIRES / feature sdkconfig / deps / partitions.csv into the clean scaffold so it builds on the first try; then read them with example_show for the API/struct fields before writing your firmware logic.</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>mcu_component</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;operation&quot;: &quot;api&quot;,
+  &quot;project_path&quot;: &quot;&quot;,
+  &quot;component&quot;: &quot;&quot;,
+  &quot;version&quot;: &quot;&quot;,
+  &quot;query&quot;: &quot;&quot;,
+  &quot;header&quot;: &quot;driver/spi_master.h&quot;,
+  &quot;symbol&quot;: &quot;&quot;,
+  &quot;idf_version&quot;: &quot;&quot;
+}</code></pre>
+        </details>
+
+        <details class="tool-call">
+          <summary>🔧 <strong>mcu_component</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;operation&quot;: &quot;api&quot;,
+  &quot;project_path&quot;: &quot;&quot;,
+  &quot;component&quot;: &quot;&quot;,
+  &quot;version&quot;: &quot;&quot;,
+  &quot;query&quot;: &quot;&quot;,
+  &quot;header&quot;: &quot;esp_adc/adc_cali_scheme.h&quot;,
+  &quot;symbol&quot;: &quot;&quot;,
+  &quot;idf_version&quot;: &quot;&quot;
+}</code></pre>
+        </details>
+
+        <details class="tool-call">
+          <summary>🔧 <strong>mcu_project</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;operation&quot;: &quot;example_show&quot;,
+  &quot;project_name&quot;: &quot;&quot;,
+  &quot;template&quot;: &quot;peripherals/spi_master/hd_eeprom&quot;,
+  &quot;target&quot;: &quot;&quot;,
+  &quot;if_exists&quot;: &quot;&quot;,
+  &quot;project_path&quot;: &quot;&quot;,
+  &quot;filter&quot;: &quot;&quot;,
+  &quot;reference_examples&quot;: &quot;&quot;,
+  &quot;capability&quot;: &quot;&quot;
+}</code></pre>
+        </details>
+
+        <details class="tool-call">
+          <summary>🔧 <strong>mcu_component</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;operation&quot;: &quot;api&quot;,
+  &quot;project_path&quot;: &quot;&quot;,
+  &quot;component&quot;: &quot;&quot;,
+  &quot;version&quot;: &quot;&quot;,
+  &quot;query&quot;: &quot;&quot;,
+  &quot;header&quot;: &quot;esp_adc/adc_oneshot.h&quot;,
+  &quot;symbol&quot;: &quot;&quot;,
+  &quot;idf_version&quot;: &quot;&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>✓ Found 1 source(s) for &#39;esp_adc/adc_oneshot.h&#39; — use these exact signatures.
+
+// ===== C:/Desktop/FirmGen/Prerequisites/06_ESP-IDF/esp-idf-release-v5.5/components/esp_adc/include/esp_adc/adc_oneshot.h =====
+/*
+ * SPDX-FileCopyrightText: 2022-2023 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#pragma once
+
+#include &lt;stdint.h&gt;
+#include &lt;stdbool.h&gt;
+#include &quot;esp_err.h&quot;
+#include &quot;hal/adc_types.h&quot;
+#include &quot;adc_cali.h&quot;
+#include &quot;adc_cali_scheme.h&quot;
+
+#ifdef __cplusplus
+extern &quot;C&quot; {
+#endif
+
+/**
+ * @brief Type of ADC unit handle for oneshot mode
+ */
+typedef struct adc_oneshot_unit_ctx_t *adc_oneshot_unit_handle_t;
+
+/**
+ * @brief ADC oneshot driver initial configurations
+ */
+typedef struct {
+    adc_unit_t unit_id;             ///&lt; ADC unit
+    adc_oneshot_clk_src_t clk_src;  ///&lt; Clock source
+    adc_ulp_mode_t ulp_mode;        ///&lt; ADC controlled by ULP, see `adc_ulp_mode_t`
+} adc_oneshot_unit_init_cfg_t;
+
+/**
+ * @brief ADC channel configurations
+ */
+typedef struct {
+    adc_atten_t atten;              ///&lt; ADC attenuation
+    adc_bitwidth_t bitwidth;        ///&lt; ADC conversion result bits
+} adc_oneshot_chan_cfg_t;
+
+/**
+ * @brief Create a handle to a specific ADC unit
+ *
+ * @note This API is thread-safe. For more details, see ADC programming guide
+ *
+ * @param[in]  init_config    Driver initial configurations
+ * @param[out] ret_unit       ADC unit handle
+ *
+ * @return
+ *        - ESP_OK:              On success
+ *        - ESP_ERR_INVALID_ARG: Invalid arguments
+ *        - ESP_ERR_NO_MEM:      No memory
+ *        - ESP_ERR_NOT_FOUND:   The ADC peripheral to be claimed is already in use
+ *        - ESP_FAIL:            Clock source isn&#39;t initialised correctly
+ */
+esp_err_t adc_oneshot_new_unit(const adc_oneshot_unit_init_cfg_t *init_config, adc_oneshot_unit_handle_t *ret_unit);
+
+/**
+ * @brief Set ADC oneshot mode required configurations
+ *
+ * @note This API is thread-safe. For more details, see ADC programming guide
+ *
+ * @param[in] handle    ADC handle
+ * @param[in] channel   ADC channel to be configured
+ * @param[in] config    ADC configurations
+ *
+ * @return
+ *        - ESP_OK:              On success
+ *        - ESP_ERR_INVALID_ARG: Invalid arguments
+ */
+esp_err_t adc_oneshot_config_channel(adc_oneshot_unit_handle_t handle, adc_channel_t channel, const adc_oneshot_chan_cfg_t *config);
+
+/**
+ * @brief Get one ADC conversion raw result
+ *
+ * @note This API is thread-safe. For more details, see ADC programming guide
+ * @note This API should NOT be called in an ISR context
+ *
+ * @param[in] handle    ADC handle
+ * @param[in] chan      ADC channel
+ * @param[out] out_raw  ADC conversion raw result
+ *
+ * @return
+ *        - ESP_OK:                On success
+ *        - ESP_ERR_INVALID_ARG:   Invalid arguments
+ *        - ESP_ERR_TIMEOUT:       Timeout, the ADC result is invalid
+ */
+esp_err_t adc_oneshot_read(adc_oneshot_unit_handle_t handle, adc_channel_t chan, int *out_raw);
+
+/**
+ * @brief Delete the ADC unit handle
+ *
+ * @note This API is thread-safe. For more details, see ADC programming guide
+ *
+ * @param[in] handle    ADC handle
+ *
+ * @return
+ *        - ESP_OK:              On success
+ *        - ESP_ERR_INVALID_ARG: Invalid arguments
+ *        - ESP_ERR_NOT_FOUND:   The ADC peripheral to be disclaimed isn&#39;t in use
+ */
+esp_err_t adc_oneshot_del_unit(adc_oneshot_unit_handle_t handle);
+
+/**
+ * @brief Get ADC channel from the given GPIO number
+ *
+ * @param[in]  io_num     GPIO number
+ * @param[out] unit_id    ADC unit
+ * @param[out] channel    ADC channel
+ *
+ * @return
+ *        - ESP_OK:              On success
+ *        - ESP_ERR_INVALID_ARG: Invalid argument
+ *        - ESP_ERR_NOT_FOUND:   The IO is not a valid ADC pad
+ */
+esp_err_t adc_oneshot_io_to_channel(int io_num, adc_unit_t * const unit_id, adc_channel_t * const channel);
+
+/**
+ * @brief Get GPIO number from the given ADC channel
+ *
+ * @param[in]  unit_id    ADC unit
+ * @param[in]  channel    ADC channel
+ * @param[out] io_num     GPIO number
+ *
+ * @param
+ *       - ESP_OK:              On success
+ *       - ESP_ERR_INVALID_ARG: Invalid argument
+ */
+esp_err_t adc_oneshot_channel_to_io(adc_unit_t unit_id, adc_channel_t channel, int * const io_num);
+
+/**
+ * @brief Convenience function to get ADC calibrated result
+ *
+ * This is an all-in-one function which does:
+ * - oneshot read ADC raw result
+ * - calibrate the raw result and convert it into calibrated result (in mV)
+ *
+ * @param[in]  handle       ADC oneshot handle, you should call adc_oneshot_new_unit() to get this handle
+ * @param[in]  cali_handle  ADC calibration handle, you should call adc_cali_create_scheme_x() in adc_cali_scheme.h to create a handle
+ * @param[in]  chan         ADC channel
+ * @param[out] cali_result  Calibrated ADC result (in mV)
+ *
+ * @return
+ *        - ESP_OK
+ *        Other return errors from adc_oneshot_read() and adc_cali_raw_to_voltage()
+ */
+esp_err_t adc_oneshot_get_calibrated_result(adc_oneshot_unit_handle_t handle, adc_cali_handle_t cali_handle, adc_channel_t chan, int *cali_result);
+
+#ifdef __cplusplus
+}
+#endif
+</code></pre>
+      </details>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>✓ Found 1 source(s) for &#39;esp_adc/adc_cali_scheme.h&#39; — use these exact signatures.
+
+// ===== C:/Desktop/FirmGen/Prerequisites/06_ESP-IDF/esp-idf-release-v5.5/components/esp_adc/include/esp_adc/adc_cali_scheme.h =====
+/*
+ * SPDX-FileCopyrightText: 2020-2022 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#pragma once
+
+#include &lt;stdint.h&gt;
+#include &quot;sdkconfig.h&quot;
+#include &quot;esp_adc/adc_cali.h&quot;
+#include &quot;adc_cali_schemes.h&quot;
+
+#ifdef __cplusplus
+extern &quot;C&quot; {
+#endif
+
+#if ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED
+/*---------------------------------------------------------------
+            Curve Fitting Calibration Scheme
+---------------------------------------------------------------*/
+typedef struct {
+    adc_unit_t unit_id;         ///&lt; ADC unit
+    adc_channel_t chan;         ///&lt; ADC channel, for chips with SOC_ADC_CALIB_CHAN_COMPENS_SUPPORTED, calibration can be per channel
+    adc_atten_t atten;          ///&lt; ADC attenuation
+    adc_bitwidth_t bitwidth;    ///&lt; ADC raw output bitwidth
+} adc_cali_curve_fitting_config_t;
+
+/**
+ * @brief Create a Curve Fitting calibration scheme
+ *
+ * After creating, you&#39;ll get a handle to this scheme. Then you can use the driver APIS in `esp_adc/adc_cali.h` to do the
+ * ADC calibration via the handle you get.
+ *
+ * @param[in]  config  Initial configurations
+ * @param[out] handle  ADC calibration handle
+ *
+ * @return
+ *        - ESP_OK:                On success
+ *        - ESP_ERR_INVALID_ARG:   Invalid argument
+ *        - ESP_ERR_NO_MEM:        No enough memory
+ *        - ESP_ERR_NOT_SUPPORTED: Scheme required eFuse bits not burnt
+ */
+esp_err_t adc_cali_create_scheme_curve_fitting(const adc_cali_curve_fitting_config_t *config, adc_cali_handle_t *ret_handle);
+
+/**
+ * @brief Delete the Curve Fitting calibration scheme handle
+ *
+ * @param[in] handle ADC calibration handle
+ *
+ * @return
+ *        - ESP_OK:                On success
+ *        - ESP_ERR_INVALID_ARG:   Invalid argument
+ */
+esp_err_t adc_cali_delete_scheme_curve_fitting(adc_cali_handle_t handle);
+#endif  //  #if ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED
+
+#if ADC_CALI_SCHEME_LINE_FITTING_SUPPORTED
+/*---------------------------------------------------------------
+            Line Fitting Calibration Scheme
+---------------------------------------------------------------*/
+/**
+ * @brief Type of calibration value used in line fitting scheme characterization
+ */
+typedef enum {
+    ADC_CALI_LINE_FITTING_EFUSE_VAL_EFUSE_VREF = 0,        ///&lt; Characterization based on reference voltage stored in eFuse
+    ADC_CALI_LINE_FITTING_EFUSE_VAL_EFUSE_TP = 1,          ///&lt; Characterization based on Two Point values stored in eFuse
+    ADC_CALI_LINE_FITTING_EFUSE_VAL_DEFAULT_VREF = 2,      ///&lt; Characterization based on default reference voltage
+} adc_cali_line_fitting_efuse_val_t;
+
+typedef struct {
+    adc_unit_t unit_id;         ///&lt; ADC unit
+    adc_atten_t atten;          ///&lt; ADC attenuation
+    adc_bitwidth_t bitwidth;    ///&lt; ADC raw output bitwidth
+#if CONFIG_IDF_TARGET_ESP32
+    /**
+     * @brief Default ADC reference voltage in mV.
+     *
+     * Use this when the ADC calibration value is `ADC_CALI_LINE_FITTING_EFUSE_VAL_DEFAULT_VREF`.
+     * If others, driver will use the calibration code burnt in the eFuse for calibration.
+     */
+    uint32_t default_vref;
+#endif
+} adc_cali_line_fitting_config_t;
+
+/**
+ * @brief Create a Line Fitting calibration scheme
+ *
+ * After creating, you&#39;ll get a handle to this scheme. Then you can use the driver APIS in `esp_adc/adc_cali.h` to do the
+ * ADC calibration via the handle you get.
+ *
+ * @param[in]  config  Initial configurations
+ * @param[out] handle  ADC calibration handle
+ *
+ * @return
+ *        - ESP_OK:                On success
+ *        - ESP_ERR_INVALID_ARG:   Invalid argument
+ *        - ESP_ERR_NO_MEM:        No enough memory
+ *        - ESP_ERR_NOT_SUPPORTED: Scheme required eFuse bits not burnt
+ */
+esp_err_t adc_cali_create_scheme_line_fitting(const adc_cali_line_fitting_config_t *config, adc_cali_handle_t *ret_handle);
+
+/**
+ * @brief Delete the Line Fitting calibration scheme handle
+ *
+ * @param[in] handle ADC calibration handle
+ *
+ * @return
+ *        - ESP_OK:                On success
+ *        - ESP_ERR_INVALID_ARG:   Invalid argument
+ */
+esp_err_t adc_cali_delete_scheme_line_fitting(adc_cali_handle_t handle);
+
+#if CONFIG_IDF_TARGET_ESP32
+/**
+ * @brief Helper function to quickly check the ADC calibration code burnt on your eFuse
+ *
+ * @note If `cali_val` equals to `ESP_ADC_CALI_VAL_DEFAULT_VREF`, please set the `default_vref`
+ *       when creating this scheme (See `ESP_ADC_CALI_SCHEME_VER_LINE_FITTING_init_t`)
+ *
+ * @param[out] cali_val See `esp_adc_cali_value_t`
+ *
+ * @return
+ *         - ESP_OK:                On success
+ *         - ESP_ERR_INVALID_ARG:   Invalid argument
+ *         - ESP_ERR_NOT_SUPPORTED: Scheme required eFuse bits not burnt
+ */
+esp_err_t adc_cali_scheme_line_fitting_check_efuse(adc_cali_line_fitting_efuse_val_t *cali_val);
+#endif  // CONFIG_IDF_TARGET_ESP32
+#endif //  #if ADC_CALI_SCHEME_LINE_FITTING_SUPPORTED
+
+#ifdef __cplusplus
+}
+#endif
+</code></pre>
+      </details>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>✓ Read example &#39;peripherals/spi_master/hd_eeprom&#39; for MECHANICS. No managed-component deps. Take design choices (transport, pins, credentials) from the user — ASK if unspecified; do not inherit the example&#39;s defaults.
+Reference example: peripherals/spi_master/hd_eeprom (READ-ONLY — adapt the MECHANICS into firmware/; do NOT copy its app structure or its defaults)
+
+⚠ DECISIONS THIS EXAMPLE BAKES IN — confirm with the user, do NOT adopt silently:
+  - main/Kconfig.projbuild: config EXAMPLE_5V_COMMANDS
+  - main/Kconfig.projbuild: config EXAMPLE_INTR_USED
+  - main/Kconfig.projbuild: config EXAMPLE_USE_SPI1_PINS
+
+MECHANICS (use for API / struct fields / dependencies / CMake only):
+
+// ===== CMakeLists.txt =====
+# The following lines of boilerplate have to be in your project&#39;s CMakeLists
+# in this exact order for cmake to work correctly
+cmake_minimum_required(VERSION 3.16)
+
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+# &quot;Trim&quot; the build. Include the minimal set of components, main, and anything it depends on.
+idf_build_set_property(MINIMAL_BUILD ON)
+project(spi_eeprom)
+
+
+// ===== main/CMakeLists.txt =====
+set(srcs &quot;spi_eeprom_main.c&quot;)
+
+idf_component_register(SRCS ${srcs}
+                       PRIV_REQUIRES esp_driver_spi esp_driver_gpio eeprom
+                       INCLUDE_DIRS &quot;.&quot;)
+
+
+// ===== main/Kconfig.projbuild =====
+menu &quot;Example Configuration&quot;
+
+    config EXAMPLE_USE_SPI1_PINS
+        bool &quot;The example uses SPI1 shared pins for EEPROM connection&quot;
+        default n
+        depends on SPI_FLASH_SHARE_SPI1_BUS
+        select GPIO_CTRL_FUNC_IN_IRAM
+        select COMPILER_OPTIMIZATION_CHECKS_SILENT # silent the error check, as the error string are stored in rodata
+        help
+            Enable this option will make the EEPROM use SPI1 pins, which is shared with the main
+            flash chip. Therefore, when doing transaction on SPI1 bus, data cannot be fetched
+            from the flash, so all the data used during this time should be put into the internal RAM.
+
+            Currently this example hasn&#39;t supported SPI1 pins on other chips yet.
+
+    config EXAMPLE_INTR_USED
+        bool &quot;Use the interrupt to detect the eeprom busy&quot;
+        default y
+        depends on !EXAMPLE_USE_SPI1_PINS
+        help
+            Enable this option will allow the example to be blocked while the EEPROM is working
+            in progress, and unblocked by GPIO interrupt. Otherwise the example will keep polling
+            until the EEPROM is idle.
+
+    config EXAMPLE_5V_COMMANDS
+        bool &quot;The EEPROM is supplied by 5V power&quot;
+        default n
+        help
+            The Erase_All and Write_All commands of EEPROM are only supported when EEPROM is
+            supplied by 5V power. Enable this to use those two commands.
+
+            But please note that ESP chips don&#39;t support 5V IO, you need to add external
+            level-shifting circuits between ESP chip to the EEPROM.
+
+endmenu
+
+
+// ===== main/spi_eeprom_main.c =====
+/* SPI Master Half Duplex EEPROM example.
+
+   This example code is in the Public Domain (or CC0 licensed, at your option.)
+
+   Unless required by applicable law or agreed to in writing, this
+   software is distributed on an &quot;AS IS&quot; BASIS, WITHOUT WARRANTIES OR
+   CONDITIONS OF ANY KIND, either express or implied.
+*/
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+#include &quot;freertos/FreeRTOS.h&quot;
+#include &quot;freertos/task.h&quot;
+#include &quot;driver/spi_master.h&quot;
+#include &quot;driver/gpio.h&quot;
+
+#include &quot;sdkconfig.h&quot;
+#include &quot;esp_log.h&quot;
+#include &quot;spi_eeprom.h&quot;
+
+/*
+ This code demonstrates how to use the SPI master half duplex mode to read/write a AT932C46D EEPROM (8-bit mode).
+*/
+
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
+////////////// Please update the following configuration according to your HardWare spec /////////////////
+//////////////////////////////////////////////////////////////////////////////////////////////////////////
+#if CONFIG_IDF_TARGET_ESP32
+#  if CONFIG_EXAMPLE_USE_SPI1_PINS
+#   define EEPROM_HOST      SPI1_HOST
+// Use default pins, same as the flash chip.
+#   define PIN_NUM_MISO     7
+#   define PIN_NUM_MOSI     8
+#   define PIN_NUM_CLK      6
+#  else
+#   define EEPROM_HOST      SPI2_HOST
+#   define PIN_NUM_MISO     18
+#   define PIN_NUM_MOSI     23
+#   define PIN_NUM_CLK      19
+#  endif
+#  define PIN_NUM_CS        13
+#else
+#  define EEPROM_HOST       SPI2_HOST
+#  define PIN_NUM_MISO      13
+#  define PIN_NUM_MOSI      12
+#  define PIN_NUM_CLK       11
+#  define PIN_NUM_CS        10
+#endif
+
+static const char TAG[] = &quot;main&quot;;
+
+void app_main(void)
+{
+    esp_err_t ret;
+#ifndef CONFIG_EXAMPLE_USE_SPI1_PINS
+    ESP_LOGI(TAG, &quot;Initializing bus SPI%d...&quot;, EEPROM_HOST + 1);
+    spi_bus_config_t buscfg = {
+        .miso_io_num = PIN_NUM_MISO,
+        .mosi_io_num = PIN_NUM_MOSI,
+        .sclk_io_num = PIN_NUM_CLK,
+        .quadwp_io_num = -1,
+        .quadhd_io_num = -1,
+        .max_transfer_sz = 32,
+    };
+    //Initialize the SPI bus
+    ret = spi_bus_initialize(EEPROM_HOST, &amp;buscfg, SPI_DMA_CH_AUTO);
+    ESP_ERROR_CHECK(ret);
+#else
+    ESP_LOGI(TAG, &quot;Attach to main flash bus...&quot;);
+#endif
+
+    eeprom_config_t eeprom_config = {
+        .cs_io = PIN_NUM_CS,
+        .host = EEPROM_HOST,
+        .miso_io = PIN_NUM_MISO,
+    };
+#ifdef CONFIG_EXAMPLE_INTR_USED
+    eeprom_config.intr_used = true;
+    gpio_install_isr_service(0);
+#endif
+
+    eeprom_handle_t eeprom_handle;
+
+    ESP_LOGI(TAG, &quot;Initializing device...&quot;);
+    ret = spi_eeprom_init(&amp;eeprom_config, &amp;eeprom_handle);
+    ESP_ERROR_CHECK(ret);
+
+    ret = spi_eeprom_write_enable(eeprom_handle);
+    ESP_ERROR_CHECK(ret);
+
+    const char test_str[] = &quot;Hello World!&quot;;
+    ESP_LOGI(TAG, &quot;Write: %s&quot;, test_str);
+    for (int i = 0; i &lt; sizeof(test_str); i++) {
+        // No need for this EEPROM to erase before write.
+        ret = spi_eeprom_write(eeprom_handle, i, test_str[i]);
+        ESP_ERROR_CHECK(ret);
+    }
+
+    uint8_t test_buf[32] = &quot;&quot;;
+    for (int i = 0; i &lt; sizeof(test_str); i++) {
+        ret = spi_eeprom_read(eeprom_handle, i, &amp;test_buf[i]);
+        ESP_ERROR_CHECK(ret);
+    }
+    ESP_LOGI(TAG, &quot;Read: %s&quot;, test_buf);
+    ESP_LOGI(TAG, &quot;Example finished.&quot;);
+
+    while (1) {
+        // Add your main loop handling code here.
+        vTaskDelay(100);
+    }
+}
+</code></pre>
+      </details>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>✓ Found 1 source(s) for &#39;driver/spi_master.h&#39; — use these exact signatures.
+
+// ===== C:/Desktop/FirmGen/Prerequisites/06_ESP-IDF/esp-idf-release-v5.5/components/esp_driver_spi/include/driver/spi_master.h =====
+/*
+ * SPDX-FileCopyrightText: 2010-2024 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#pragma once
+
+#include &quot;esp_err.h&quot;
+#include &quot;freertos/FreeRTOS.h&quot;
+#include &quot;hal/spi_types.h&quot;
+//for spi_bus_initialization functions. to be back-compatible
+#include &quot;driver/spi_common.h&quot;
+#include &quot;soc/soc_caps.h&quot;
+
+/**
+ * @brief SPI common used frequency (in Hz)
+ * @note SPI peripheral only has an integer divider, and the default clock source can be different on other targets,
+ *       so the actual frequency may be slightly different from the desired frequency.
+ */
+#define SPI_MASTER_FREQ_8M      (80 * 1000 * 1000 / 10)   ///&lt; 8MHz
+#define SPI_MASTER_FREQ_9M      (80 * 1000 * 1000 / 9)    ///&lt; 8.89MHz
+#define SPI_MASTER_FREQ_10M     (80 * 1000 * 1000 / 8)    ///&lt; 10MHz
+#define SPI_MASTER_FREQ_11M     (80 * 1000 * 1000 / 7)    ///&lt; 11.43MHz
+#define SPI_MASTER_FREQ_13M     (80 * 1000 * 1000 / 6)    ///&lt; 13.33MHz
+#define SPI_MASTER_FREQ_16M     (80 * 1000 * 1000 / 5)    ///&lt; 16MHz
+#define SPI_MASTER_FREQ_20M     (80 * 1000 * 1000 / 4)    ///&lt; 20MHz
+#define SPI_MASTER_FREQ_26M     (80 * 1000 * 1000 / 3)    ///&lt; 26.67MHz
+#define SPI_MASTER_FREQ_40M     (80 * 1000 * 1000 / 2)    ///&lt; 40MHz
+#define SPI_MASTER_FREQ_80M     (80 * 1000 * 1000 / 1)    ///&lt; 80MHz
+
+#ifdef __cplusplus
+extern &quot;C&quot;
+{
+#endif
+
+#define SPI_DEVICE_TXBIT_LSBFIRST          (1&lt;&lt;0)  ///&lt; Transmit command/address/data LSB first instead of the default MSB first
+#define SPI_DEVICE_RXBIT_LSBFIRST          (1&lt;&lt;1)  ///&lt; Receive data LSB first instead of the default MSB first
+#define SPI_DEVICE_BIT_LSBFIRST            (SPI_DEVICE_TXBIT_LSBFIRST|SPI_DEVICE_RXBIT_LSBFIRST) ///&lt; Transmit and receive LSB first
+#define SPI_DEVICE_3WIRE                   (1&lt;&lt;2)  ///&lt; Use MOSI (=spid) for both sending and receiving data
+#define SPI_DEVICE_POSITIVE_CS             (1&lt;&lt;3)  ///&lt; Make CS positive during a transaction instead of negative
+#define SPI_DEVICE_HALFDUPLEX              (1&lt;&lt;4)  ///&lt; Transmit data before receiving it, instead of simultaneously
+#define SPI_DEVICE_CLK_AS_CS               (1&lt;&lt;5)  ///&lt; Output clock on CS line if CS is active
+/** There are timing issue when reading at high frequency (the frequency is related to whether iomux pins are used, valid time after slave sees the clock).
+  *     - In half-duplex mode, the driver automatically inserts dummy bits before reading phase to fix the timing issue. Set this flag to disable this feature.
+  *     - In full-duplex mode, however, the hardware cannot use dummy bits, so there is no way to prevent data being read from getting corrupted.
+  *       Set this flag to confirm that you&#39;re going to work with output only, or read without dummy bits at your own risk.
+  */
+#define SPI_DEVICE_NO_DUMMY                (1&lt;&lt;6)
+#define SPI_DEVICE_DDRCLK                  (1&lt;&lt;7)
+#define SPI_DEVICE_NO_RETURN_RESULT        (1&lt;&lt;8)  ///&lt; Don&#39;t return the descriptor to the host on completion (use post_cb to notify instead)
+
+/** @cond */
+typedef struct spi_transaction_t spi_transaction_t;
+/** @endcond */
+typedef void(*transaction_cb_t)(spi_transaction_t *trans);
+
+/**
+ * @brief This is a configuration for a SPI slave device that is connected to one of the SPI buses.
+ */
+typedef struct {
+    uint8_t command_bits;           ///&lt; Default amount of bits in command phase (0-16), used when ``SPI_TRANS_VARIABLE_CMD`` is not used, otherwise ignored.
+    uint8_t address_bits;           ///&lt; Default amount of bits in address phase (0-64), used when ``SPI_TRANS_VARIABLE_ADDR`` is not used, otherwise ignored.
+    uint8_t dummy_bits;             ///&lt; Amount of dummy bits to insert between address and data phase
+    uint8_t mode;                   /**&lt; SPI mode, representing a pair of (CPOL, CPHA) configuration:
+                                         - 0: (0, 0)
+                                         - 1: (0, 1)
+                                         - 2: (1, 0)
+                                         - 3: (1, 1)
+                                     */
+    spi_clock_source_t clock_source;///&lt; Select SPI clock source, `SPI_CLK_SRC_DEFAULT` by default.
+    uint16_t duty_cycle_pos;        ///&lt; Duty cycle of positive clock, in 1/256th increments (128 = 50%/50% duty). Setting this to 0 (=not setting it) is equivalent to setting this to 128.
+    uint16_t cs_ena_pretrans;       ///&lt; Amount of SPI bit-cycles the cs should be activated before the transmission (0-16). This only works on half-duplex transactions.
+    uint8_t cs_ena_posttrans;       ///&lt; Amount of SPI bit-cycles the cs should stay active after the transmission (0-16)
+    int clock_speed_hz;             ///&lt; SPI clock speed in Hz. Derived from `clock_source`.
+    int input_delay_ns;             /**&lt; Maximum data valid time of slave. The time required between SCLK and MISO
+        valid, including the possible clock delay from slave to master. The driver uses this value to give an extra
+        delay before the MISO is ready on the line. Leave at 0 unless you know you need a delay. For better timing
+        performance at high frequency (over 8MHz), it&#39;s suggest to have the right value.
+        */
+    spi_sampling_point_t sample_point;  ///&lt; Sample point tuning of spi master receiving bit.
+    int spics_io_num;               ///&lt; CS GPIO pin for this device, or -1 if not used
+    uint32_t flags;                 ///&lt; Bitwise OR of SPI_DEVICE_* flags
+    int queue_size;                 ///&lt; Transaction queue size. This sets how many transactions can be &#39;in the air&#39; (queued using spi_device_queue_trans but not yet finished using spi_device_get_trans_result) at the same time
+    transaction_cb_t pre_cb;   /**&lt; Callback to be called before a transmission is started.
+                                 *
+                                 *  This callback is called within interrupt
+                                 *  context should be in IRAM for best
+                                 *  performance, see &quot;Transferring Speed&quot;
+                                 *  section in the SPI Master documentation for
+                                 *  full details. If not, the callback may crash
+                                 *  during flash operation when the driver is
+                                 *  initialized with ESP_INTR_FLAG_IRAM.
+                                 */
+    transaction_cb_t post_cb;  /**&lt; Callback to be called after a transmission has completed.
+                                 *
+                                 *  This callback is called within interrupt
+                                 *  context should be in IRAM for best
+                                 *  performance, see &quot;Transferring Speed&quot;
+                                 *  section in the SPI Master documentation for
+                                 *  full details. If not, the callback may crash
+                                 *  during flash operation when the driver is
+                                 *  initialized with ESP_INTR_FLAG_IRAM.
+                                 */
+} spi_device_interface_config_t;
+
+#define SPI_TRANS_MODE_DIO            (1&lt;&lt;0)  ///&lt; Transmit/receive data in 2-bit mode
+#define SPI_TRANS_MODE_QIO            (1&lt;&lt;1)  ///&lt; Transmit/receive data in 4-bit mode
+#define SPI_TRANS_USE_RXDATA          (1&lt;&lt;2)  ///&lt; Receive into rx_data member of spi_transaction_t instead into memory at rx_buffer.
+#define SPI_TRANS_USE_TXDATA          (1&lt;&lt;3)  ///&lt; Transmit tx_data member of spi_transaction_t instead of data at tx_buffer. Do not set tx_buffer when using this.
+#define SPI_TRANS_MODE_DIOQIO_ADDR    (1&lt;&lt;4)  ///&lt; Also transmit address in mode selected by SPI_MODE_DIO/SPI_MODE_QIO
+#define SPI_TRANS_VARIABLE_CMD        (1&lt;&lt;5)  ///&lt; Use the ``command_bits`` in ``spi_transaction_ext_t`` rather than default value in ``spi_device_interface_config_t``.
+#define SPI_TRANS_VARIABLE_ADDR       (1&lt;&lt;6)  ///&lt; Use the ``address_bits`` in ``spi_transaction_ext_t`` rather than default value in ``spi_device_interface_config_t``.
+#define SPI_TRANS_VARIABLE_DUMMY      (1&lt;&lt;7)  ///&lt; Use the ``dummy_bits`` in ``spi_transaction_ext_t`` rather than default value in ``spi_device_interface_config_t``.
+#define SPI_TRANS_CS_KEEP_ACTIVE      (1&lt;&lt;8)  ///&lt; Keep CS active after data transfer
+#define SPI_TRANS_MULTILINE_CMD       (1&lt;&lt;9)  ///&lt; The data lines used at command phase is the same as data phase (otherwise, only one data line is used at command phase)
+#define SPI_TRANS_MODE_OCT            (1&lt;&lt;10) ///&lt; Transmit/receive data in 8-bit mode
+#define SPI_TRANS_MULTILINE_ADDR      SPI_TRANS_MODE_DIOQIO_ADDR ///&lt; The data lines used at address phase is the same as data phase (otherwise, only one data line is used at address phase)
+#define SPI_TRANS_DMA_BUFFER_ALIGN_MANUAL   (1&lt;&lt;11) ///&lt; By default driver will automatically re-alloc dma buffer if it doesn&#39;t meet hardware alignment or dma_capable requirements, this flag is for you to disable this feature, you will need to take care of the alignment otherwise driver will return you error ESP_ERR_INVALID_ARG
+
+/**
+ * This structure describes one SPI transaction. The descriptor should not be modified until the transaction finishes.
+ */
+struct spi_transaction_t {
+    uint32_t flags;                 ///&lt; Bitwise OR of SPI_TRANS_* flags
+    uint16_t cmd;                   /**&lt; Command data, of which the length is set in the ``command_bits`` of spi_device_interface_config_t.
+                                      *
+                                      *  &lt;b&gt;NOTE: this field, used to be &quot;command&quot; in ESP-IDF 2.1 and before, is re-written to be used in a new way in ESP-IDF 3.0.&lt;/b&gt;
+                                      *
+                                      *  Example: write 0x0123 and command_bits=12 to send command 0x12, 0x3_ (in previous version, you may have to write 0x3_12).
+                                      */
+    uint64_t addr;                  /**&lt; Address data, of which the length is set in the ``address_bits`` of spi_device_interface_config_t.
+                                      *
+                                      *  &lt;b&gt;NOTE: this field, used to be &quot;address&quot; in ESP-IDF 2.1 and before, is re-written to be used in a new way in ESP-IDF3.0.&lt;/b&gt;
+                                      *
+                                      *  Example: write 0x123400 and address_bits=24 to send address of 0x12, 0x34, 0x00 (in previous version, you may have to write 0x12340000).
+                                      */
+    size_t length;                  ///&lt; Total data length, in bits
+    size_t rxlength;                ///&lt; Total data length received, should be not greater than ``length`` in full-duplex mode (0 defaults this to the value of ``length``).
+    uint32_t override_freq_hz;      ///&lt; New freq speed value will override for current device, remain `0` to skip update. Need about 30us each time
+    void *user;                     ///&lt; User-defined variable. Can be used to store eg transaction ID.
+    union {
+        const void *tx_buffer;      ///&lt; Pointer to transmit buffer, or NULL for no MOSI phase
+        uint8_t tx_data[4];         ///&lt; If SPI_TRANS_USE_TXDATA is set, data set here is sent directly from this variable.
+    };
+    union {
+        void *rx_buffer;            ///&lt; Pointer to receive buffer, or NULL for no MISO phase. Written by 4 bytes-unit if DMA is used.
+        uint8_t rx_data[4];         ///&lt; If SPI_TRANS_USE_RXDATA is set, data is received directly to this variable
+    };
+} ;        //the rx data should start from a 32-bit aligned address to get around dma issue.
+
+/**
+ * This struct is for SPI transactions which may change their address and command length.
+ * Please do set the flags in base to ``SPI_TRANS_VARIABLE_CMD_ADR`` to use the bit length here.
+ */
+typedef struct {
+    struct spi_transaction_t base;  ///&lt; Transaction data, so that pointer to spi_transaction_t can be converted into spi_transaction_ext_t
+    uint8_t command_bits;           ///&lt; The command length in this transaction, in bits.
+    uint8_t address_bits;           ///&lt; The address length in this transaction, in bits.
+    uint8_t dummy_bits;             ///&lt; The dummy length in this transaction, in bits.
+} spi_transaction_ext_t ;
+
+typedef struct spi_device_t *spi_device_handle_t;  ///&lt; Handle for a device on a SPI bus
+/**
+ * @brief Allocate a device on a SPI bus
+ *
+ * This initializes the internal structures for a device, plus allocates a CS pin on the indicated SPI master
+ * peripheral and routes it to the indicated GPIO. All SPI master devices have three CS pins and can thus control
+ * up to three devices.
+ *
+ * @note On ESP32, due to the delay of GPIO matrix, the maximum frequency SPI Master can correctly samples the slave&#39;s
+ *       output is lower than the case using IOMUX. Typical maximum frequency communicating with an ideal slave
+ *       without data output delay: 80MHz (IOMUX pins) and 26MHz (GPIO matrix pins). With the help of extra dummy
+ *       cycles in half-duplex mode, the delay can be compensated by setting `input_delay_ns` in `dev_config` structure
+ *       correctly.
+ *
+ *       There&#39;s no notable delay on chips other than ESP32.
+ *
+ * @param host_id SPI peripheral to allocate device on
+ * @param dev_config SPI interface protocol config for the device
+ * @param handle Pointer to variable to hold the device handle
+ * @return
+ *         - ESP_ERR_INVALID_ARG   if parameter is invalid or configuration combination is not supported (e.g.
+ *                                 `dev_config-&gt;post_cb` isn&#39;t set while flag `SPI_DEVICE_NO_RETURN_RESULT` is enabled)
+ *         - ESP_ERR_INVALID_STATE if selected clock source is unavailable or spi bus not initialized
+ *         - ESP_ERR_NOT_FOUND     if host doesn&#39;t have any free CS slots
+ *         - ESP_ERR_NO_MEM        if out of memory
+ *         - ESP_OK                on success
+ */
+esp_err_t spi_bus_add_device(spi_host_device_t host_id, const spi_device_interface_config_t *dev_config, spi_device_handle_t *handle);
+
+/**
+ * @brief Remove a device from the SPI bus
+ *
+ * @param handle Device handle to free
+ * @return
+ *         - ESP_ERR_INVALID_ARG   if parameter is invalid
+ *         - ESP_ERR_INVALID_STATE if device already is freed
+ *         - ESP_OK                on success
+ */
+esp_err_t spi_bus_remove_device(spi_device_handle_t handle);
+
+/**
+ * @brief Queue a SPI transaction for interrupt transaction execution. Get the result by ``spi_device_get_trans_result``.
+ *
+ * @note Normally a device cannot start (queue) polling and interrupt
+ *      transactions simultaneously.
+ *
+ * @param handle Device handle obtained using spi_bus_add_device()
+ * @param trans_desc Description of transaction to execute
+ * @param ticks_to_wait Ticks to wait until there&#39;s room in the queue; use portMAX_DELAY to
+ *                      never time out.
+ * @return
+ *         - ESP_ERR_INVALID_ARG   if parameter is invalid. This can happen if SPI_TRANS_CS_KEEP_ACTIVE flag is specified while
+ *                                 the bus was not acquired (`spi_device_acquire_bus()` should be called first)
+ *                                 or set flag SPI_TRANS_DMA_BUFFER_ALIGN_MANUAL but tx or rx buffer not DMA-capable, or addr&amp;len not align to cache line size
+ *         - ESP_ERR_TIMEOUT       if there was no room in the queue before ticks_to_wait expired
+ *         - ESP_ERR_NO_MEM        if allocating DMA-capable temporary buffer failed
+ *         - ESP_ERR_INVALID_STATE if previous transactions are not finished
+ *         - ESP_OK                on success
+ */
+esp_err_t spi_device_queue_trans(spi_device_handle_t handle, spi_transaction_t *trans_desc, TickType_t ticks_to_wait);
+
+/**
+ * @brief Get the result of a SPI transaction queued earlier by ``spi_device_queue_trans``.
+ *
+ * This routine will wait until a transaction 
+... [truncated]
+</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>create_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/interfaces/sensors.h&quot;,
+  &quot;content&quot;: &quot;/** @file sensors.h\n * @brief Bounded sensor-worker messages; requests and results own all their bytes.\n */\n#ifndef SENSORS_H\n#define SENSORS_H\n#include &lt;stdbool.h&gt;\n#include &lt;stdint.h&gt;\ntypedef enum { SENSOR_READ, SENSOR_WRITE, SENSOR_INFO, SENSOR_TEST, SENSOR_MEASURE, SENSOR_ARCH_READ, SENSOR_CAL } sensor_op_t;\ntypedef struct {\n    sensor_op_t op;\n    double id;\n    uint32_t generation;\n    bool console;\n    uint8_t blocks[3][16];\n    unsigned pair, level;\n    int64_t accepted_us;\n} sensor_request_t;\ntypedef struct {\n    sensor_request_t request;\n    char error[24], uid[32];\n    uint8_t blocks[3][16], version;\n    int mv[2];\n    bool bits[4], valid, restore_failed;\n} sensor_result_t;\n/** @brief Start the single worker. Hardware absence is nonfatal.\n * @return true if its queue and task were created; false otherwise.\n */\nbool sensors_init(void);\n/** @brief Admit one copied request without waiting; false means BUSY/unavailable.\n * @param[in] request Borrowed non-null request; not retained after return.\n * @return true if queued; false if invalid, busy or unavailable.\n */\nbool sensors_submit(const sensor_request_t *request);\n/** @brief Poll a copied completion without waiting.\n * @param[in] console Select console versus network result destination.\n * @param[out] result Non-null destination, changed only on success.\n * @return true if a completion was consumed; false otherwise.\n */\nbool sensors_result(bool console, sensor_result_t *result);\n/** @brief Copy the last successfully decoded arch sample without sampling.\n * @param[out] bits Four booleans; changed only if a valid cached sample exists.\n * @return true if cached data exists, false before the first good sample.\n */\nbool sensors_cached(bool bits[4]);\n#endif\n&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (1 chunk)</summary>
+        
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\interfaces\sensors.h (L1–1)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;/** @file sensors.h</div><div class="diff-add">+&nbsp; * @brief Bounded sensor-worker messages; requests and results own all their bytes.</div><div class="diff-add">+&nbsp; */</div><div class="diff-add">+&nbsp;#ifndef SENSORS_H</div><div class="diff-add">+&nbsp;#define SENSORS_H</div><div class="diff-add">+&nbsp;#include &lt;stdbool.h&gt;</div><div class="diff-add">+&nbsp;#include &lt;stdint.h&gt;</div><div class="diff-add">+&nbsp;typedef enum { SENSOR_READ, SENSOR_WRITE, SENSOR_INFO, SENSOR_TEST, SENSOR_MEASURE, SENSOR_ARCH_READ, SENSOR_CAL } sensor_op_t;</div><div class="diff-add">+&nbsp;typedef struct {</div><div class="diff-add">+&nbsp;    sensor_op_t op;</div><div class="diff-add">+&nbsp;    double id;</div><div class="diff-add">+&nbsp;    uint32_t generation;</div><div class="diff-add">+&nbsp;    bool console;</div><div class="diff-add">+&nbsp;    uint8_t blocks[3][16];</div><div class="diff-add">+&nbsp;    unsigned pair, level;</div><div class="diff-add">+&nbsp;    int64_t accepted_us;</div><div class="diff-add">+&nbsp;} sensor_request_t;</div><div class="diff-add">+&nbsp;typedef struct {</div><div class="diff-add">+&nbsp;    sensor_request_t request;</div><div class="diff-add">+&nbsp;    char error[24], uid[32];</div><div class="diff-add">+&nbsp;    uint8_t blocks[3][16], version;</div><div class="diff-add">+&nbsp;    int mv[2];</div><div class="diff-add">+&nbsp;    bool bits[4], valid, restore_failed;</div><div class="diff-add">+&nbsp;} sensor_result_t;</div><div class="diff-add">+&nbsp;/** @brief Start the single worker. Hardware absence is nonfatal.</div><div class="diff-add">+&nbsp; * @return true if its queue and task were created; false otherwise.</div><div class="diff-add">+&nbsp; */</div><div class="diff-add">+&nbsp;bool sensors_init(void);</div><div class="diff-add">+&nbsp;/** @brief Admit one copied request without waiting; false means BUSY/unavailable.</div><div class="diff-add">+&nbsp; * @param[in] request Borrowed non-null request; not retained after return.</div><div class="diff-add">+&nbsp; * @return true if queued; false if invalid, busy or unavailable.</div><div class="diff-add">+&nbsp; */</div><div class="diff-add">+&nbsp;bool sensors_submit(const sensor_request_t *request);</div><div class="diff-add">+&nbsp;/** @brief Poll a copied completion without waiting.</div><div class="diff-add">+&nbsp; * @param[in] console Select console versus network result destination.</div><div class="diff-add">+&nbsp; * @param[out] result Non-null destination, changed only on success.</div><div class="diff-add">+&nbsp; * @return true if a completion was consumed; false otherwise.</div><div class="diff-add">+&nbsp; */</div><div class="diff-add">+&nbsp;bool sensors_result(bool console, sensor_result_t *result);</div><div class="diff-add">+&nbsp;/** @brief Copy the last successfully decoded arch sample without sampling.</div><div class="diff-add">+&nbsp; * @param[out] bits Four booleans; changed only if a valid cached sample exists.</div><div class="diff-add">+&nbsp; * @return true if cached data exists, false before the first good sample.</div><div class="diff-add">+&nbsp; */</div><div class="diff-add">+&nbsp;bool sensors_cached(bool bits[4]);</div><div class="diff-add">+&nbsp;#endif</div></div>
+        </div>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>create_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/platforms/esp32/sensors.c&quot;,
+  &quot;content&quot;: &quot;/** @file sensors.c\n * @brief Single sensor worker, admission and completion ownership; never commands motion.\n */\n#include \&quot;sensors.h\&quot;\n#include \&quot;sensor_hw.h\&quot;\n#include &lt;string.h&gt;\n#include \&quot;esp_log.h\&quot;\n#include \&quot;esp_timer.h\&quot;\n#include \&quot;freertos/FreeRTOS.h\&quot;\n#include \&quot;freertos/queue.h\&quot;\n#include \&quot;freertos/task.h\&quot;\nstatic QueueHandle_t requests, results[2];\nstatic StaticQueue_t request_control, result_control[2];\nstatic uint8_t request_storage[sizeof(sensor_request_t)], result_storage[2][sizeof(sensor_result_t)];\nstatic portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;\nstatic bool busy, cached_valid, cached[4];\n/* One owner executes every bus operation, including console diagnostics. */\nstatic void sensor_loop(void *argument)\n{\n    (void)argument;\n    sensor_hw_init();\n    for (;;)\n    {\n        sensor_request_t request;\n        if (xQueueReceive(requests,&amp;request,portMAX_DELAY)!=pdTRUE) { continue; }\n        sensor_result_t result={.request=request};\n        sensor_hw_run(&amp;result);\n        if (result.valid)\n        {\n            portENTER_CRITICAL(&amp;lock);\n            memcpy(cached,result.bits,sizeof(cached)); cached_valid=true;\n            portEXIT_CRITICAL(&amp;lock);\n        }\n        if (xQueueOverwrite(results[request.console ? 1 : 0],&amp;result)!=pdPASS)\n        { ESP_LOGE(\&quot;sensors\&quot;,\&quot;completion queue failure\&quot;); }\n        portENTER_CRITICAL(&amp;lock); busy=false; portEXIT_CRITICAL(&amp;lock);\n    }\n}\nbool sensors_init(void)\n{\n    if (requests!=NULL) { return true; }\n    requests=xQueueCreateStatic(1,sizeof(sensor_request_t),request_storage,&amp;request_control);\n    for (unsigned i=0;i&lt;2U;++i) { results[i]=xQueueCreateStatic(1,sizeof(sensor_result_t),result_storage[i],&amp;result_control[i]); }\n    return requests!=NULL &amp;&amp; results[0]!=NULL &amp;&amp; results[1]!=NULL &amp;&amp; xTaskCreate(sensor_loop,\&quot;sensors\&quot;,6144,NULL,2,NULL)==pdPASS;\n}\nbool sensors_submit(const sensor_request_t *request)\n{\n    if (request==NULL || requests==NULL) { return false; }\n    portENTER_CRITICAL(&amp;lock);\n    bool accepted=!busy;\n    if (accepted) { busy=true; }\n    portEXIT_CRITICAL(&amp;lock);\n    if (!accepted) { return false; }\n    /* An unconsumed result also reserves admission, so no completion is overwritten. */\n    if (uxQueueMessagesWaiting(results[0])!=0U || uxQueueMessagesWaiting(results[1])!=0U || xQueueSend(requests,request,0)!=pdTRUE)\n    { portENTER_CRITICAL(&amp;lock); busy=false; portEXIT_CRITICAL(&amp;lock); return false; }\n    return true;\n}\nbool sensors_result(bool console,sensor_result_t *result)\n{\n    return result!=NULL &amp;&amp; results[console ? 1 : 0]!=NULL &amp;&amp; xQueueReceive(results[console ? 1 : 0],result,0)==pdTRUE;\n}\nbool sensors_cached(bool bits[4])\n{\n    if (bits==NULL) { return false; }\n    portENTER_CRITICAL(&amp;lock);\n    bool valid=cached_valid;\n    if (valid) { memcpy(bits,cached,sizeof(cached)); }\n    portEXIT_CRITICAL(&amp;lock);\n    return valid;\n}\n&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (1 chunk)</summary>
+        
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\sensors.c (L1–1)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;/** @file sensors.c</div><div class="diff-add">+&nbsp; * @brief Single sensor worker, admission and completion ownership; never commands motion.</div><div class="diff-add">+&nbsp; */</div><div class="diff-add">+&nbsp;#include &quot;sensors.h&quot;</div><div class="diff-add">+&nbsp;#include &quot;sensor_hw.h&quot;</div><div class="diff-add">+&nbsp;#include &lt;string.h&gt;</div><div class="diff-add">+&nbsp;#include &quot;esp_log.h&quot;</div><div class="diff-add">+&nbsp;#include &quot;esp_timer.h&quot;</div><div class="diff-add">+&nbsp;#include &quot;freertos/FreeRTOS.h&quot;</div><div class="diff-add">+&nbsp;#include &quot;freertos/queue.h&quot;</div><div class="diff-add">+&nbsp;#include &quot;freertos/task.h&quot;</div><div class="diff-add">+&nbsp;static QueueHandle_t requests, results[2];</div><div class="diff-add">+&nbsp;static StaticQueue_t request_control, result_control[2];</div><div class="diff-add">+&nbsp;static uint8_t request_storage[sizeof(sensor_request_t)], result_storage[2][sizeof(sensor_result_t)];</div><div class="diff-add">+&nbsp;static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;</div><div class="diff-add">+&nbsp;static bool busy, cached_valid, cached[4];</div><div class="diff-add">+&nbsp;/* One owner executes every bus operation, including console diagnostics. */</div><div class="diff-add">+&nbsp;static void sensor_loop(void *argument)</div><div class="diff-add">+&nbsp;{</div><div class="diff-add">+&nbsp;    (void)argument;</div><div class="diff-add">+&nbsp;    sensor_hw_init();</div><div class="diff-add">+&nbsp;    for (;;)</div><div class="diff-add">+&nbsp;    {</div><div class="diff-add">+&nbsp;        sensor_request_t request;</div><div class="diff-add">+&nbsp;        if (xQueueReceive(requests,&amp;request,portMAX_DELAY)!=pdTRUE) { continue; }</div><div class="diff-add">+&nbsp;        sensor_result_t result={.request=request};</div><div class="diff-add">+&nbsp;        sensor_hw_run(&amp;result);</div><div class="diff-add">+&nbsp;        if (result.valid)</div><div class="diff-add">+&nbsp;        {</div><div class="diff-add">+&nbsp;            portENTER_CRITICAL(&amp;lock);</div><div class="diff-add">+&nbsp;            memcpy(cached,result.bits,sizeof(cached)); cached_valid=true;</div><div class="diff-add">+&nbsp;            portEXIT_CRITICAL(&amp;lock);</div><div class="diff-add">+&nbsp;        }</div><div class="diff-add">+&nbsp;        if (xQueueOverwrite(results[request.console ? 1 : 0],&amp;result)!=pdPASS)</div><div class="diff-add">+&nbsp;        { ESP_LOGE(&quot;sensors&quot;,&quot;completion queue failure&quot;); }</div><div class="diff-add">+&nbsp;        portENTER_CRITICAL(&amp;lock); busy=false; portEXIT_CRITICAL(&amp;lock);</div><div class="diff-add">+&nbsp;    }</div><div class="diff-add">+&nbsp;}</div><div class="diff-add">+&nbsp;bool sensors_init(void)</div><div class="diff-add">+&nbsp;{</div><div class="diff-add">+&nbsp;    if (requests!=NULL) { return true; }</div><div class="diff-add">+&nbsp;    requests=xQueueCreateStatic(1,sizeof(sensor_request_t),request_storage,&amp;request_control);</div><div class="diff-add">+&nbsp;    for (unsigned i=0;i&lt;2U;++i) { results[i]=xQueueCreateStatic(1,sizeof(sensor_result_t),result_storage[i],&amp;result_control[i]); }</div><div class="diff-add">+&nbsp;    return requests!=NULL &amp;&amp; results[0]!=NULL &amp;&amp; results[1]!=NULL &amp;&amp; xTaskCreate(sensor_loop,&quot;sensors&quot;,6144,NULL,2,NULL)==pdPASS;</div><div class="diff-add">+&nbsp;}</div><div class="diff-add">+&nbsp;bool sensors_submit(const sensor_request_t *request)</div><div class="diff-add">+&nbsp;{</div><div class="diff-add">+&nbsp;    if (request==NULL || requests==NULL) { return false; }</div><div class="diff-add">+&nbsp;    portENTER_CRITICAL(&amp;lock);</div><div class="diff-add">+&nbsp;    bool accepted=!busy;</div><div class="diff-add">+&nbsp;    if (accepted) { busy=true; }</div><div class="diff-add">+&nbsp;    portEXIT_CRITICAL(&amp;lock);</div><div class="diff-add">+&nbsp;    if (!accepted) { return false; }</div><div class="diff-add">+&nbsp;    /* An unconsumed result also reserves admission, so no completion is overwritten. */</div><div class="diff-add">+&nbsp;    if (uxQueueMessagesWaiting(results[0])!=0U || uxQueueMessagesWaiting(results[1])!=0U || xQueueSend(requests,request,0)!=pdTRUE)</div><div class="diff-add">+&nbsp;    { portENTER_CRITICAL(&amp;lock); busy=false; portEXIT_CRITICAL(&amp;lock); return false; }</div><div class="diff-add">+&nbsp;    return true;</div><div class="diff-add">+&nbsp;}</div><div class="diff-add">+&nbsp;bool sensors_result(bool console,sensor_result_t *result)</div><div class="diff-add">+&nbsp;{</div><div class="diff-add">+&nbsp;    return result!=NULL &amp;&amp; results[console ? 1 : 0]!=NULL &amp;&amp; xQueueReceive(results[console ? 1 : 0],result,0)==pdTRUE;</div><div class="diff-add">+&nbsp;}</div><div class="diff-add">+&nbsp;bool sensors_cached(bool bits[4])</div><div class="diff-add">+&nbsp;{</div><div class="diff-add">+&nbsp;    if (bits==NULL) { return false; }</div><div class="diff-add">+&nbsp;    portENTER_CRITICAL(&amp;lock);</div><div class="diff-add">+&nbsp;    bool valid=cached_valid;</div><div class="diff-add">+&nbsp;    if (valid) { memcpy(bits,cached,sizeof(cached)); }</div><div class="diff-add">+&nbsp;    portEXIT_CRITICAL(&amp;lock);</div><div class="diff-add">+&nbsp;    return valid;</div><div class="diff-add">+&nbsp;}</div></div>
+        </div>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>create_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/interfaces/sensor_hw.h&quot;,
+  &quot;content&quot;: &quot;/** @file sensor_hw.h\n * @brief Worker-only hardware boundary; owns shared SPI/ADC resources.\n */\n#ifndef SENSOR_HW_H\n#define SENSOR_HW_H\n#include \&quot;sensors.h\&quot;\n/** @brief Initialize reader and calibration storage; log hardware failures without aborting. */\nvoid sensor_hw_init(void);\n/** @brief Execute a worker-owned request with bounded polling and unconditional cleanup.\n * @param[in,out] result Non-null owned request/result, used only during this call.\n */\nvoid sensor_hw_run(sensor_result_t *result);\n#endif\n&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (1 chunk)</summary>
+        
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\interfaces\sensor_hw.h (L1–1)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;/** @file sensor_hw.h</div><div class="diff-add">+&nbsp; * @brief Worker-only hardware boundary; owns shared SPI/ADC resources.</div><div class="diff-add">+&nbsp; */</div><div class="diff-add">+&nbsp;#ifndef SENSOR_HW_H</div><div class="diff-add">+&nbsp;#define SENSOR_HW_H</div><div class="diff-add">+&nbsp;#include &quot;sensors.h&quot;</div><div class="diff-add">+&nbsp;/** @brief Initialize reader and calibration storage; log hardware failures without aborting. */</div><div class="diff-add">+&nbsp;void sensor_hw_init(void);</div><div class="diff-add">+&nbsp;/** @brief Execute a worker-owned request with bounded polling and unconditional cleanup.</div><div class="diff-add">+&nbsp; * @param[in,out] result Non-null owned request/result, used only during this call.</div><div class="diff-add">+&nbsp; */</div><div class="diff-add">+&nbsp;void sensor_hw_run(sensor_result_t *result);</div><div class="diff-add">+&nbsp;#endif</div></div>
+        </div>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>create_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/platforms/esp32/sensor_hw.c&quot;,
+  &quot;content&quot;: &quot;/** @file sensor_hw.c\n * @brief RC522 and calibrated arch acquisition; sole worker owns SPI2 and ADC1.\n */\n#include \&quot;sensor_hw.h\&quot;\n#include \&quot;app_config.h\&quot;\n#include &lt;stdio.h&gt;\n#include &lt;string.h&gt;\n#include &lt;stdlib.h&gt;\n#include \&quot;driver/gpio.h\&quot;\n#include \&quot;driver/spi_master.h\&quot;\n#include \&quot;esp_adc/adc_oneshot.h\&quot;\n#include \&quot;esp_adc/adc_cali_scheme.h\&quot;\n#include \&quot;esp_log.h\&quot;\n#include \&quot;esp_timer.h\&quot;\n#include \&quot;freertos/FreeRTOS.h\&quot;\n#include \&quot;freertos/semphr.h\&quot;\n#include \&quot;freertos/task.h\&quot;\n#include \&quot;nvs.h\&quot;\nstatic spi_device_handle_t spi;\nstatic bool bus;\nstatic SemaphoreHandle_t shared;\nstatic StaticSemaphore_t shared_storage;\nstatic int64_t deadline;\nstatic bool io_ok;\nstatic uint8_t version;\ntypedef struct { uint32_t magic; int mv[2][3]; uint8_t mask[2]; } calibration_t;\nstatic calibration_t calibration;\n/* Rebuild the public SPI routing rather than relying on private GPIO matrix APIs. */\nstatic bool spi_restore(void)\n{\n    if (gpio_set_level(APP_RFID_SS_GPIO,1)!=ESP_OK) { return false; }\n    if (!bus)\n    {\n        spi_bus_config_t config={.mosi_io_num=APP_RFID_MOSI_ARCH_SIDE_GPIO,.miso_io_num=APP_RFID_MISO_GPIO,.sclk_io_num=APP_RFID_SCK_ARCH_TOP_GPIO,.quadwp_io_num=-1,.quadhd_io_num=-1,.max_transfer_sz=32};\n        if (spi_bus_initialize(SPI2_HOST,&amp;config,SPI_DMA_DISABLED)!=ESP_OK) { return false; }\n        bus=true;\n    }\n    if (spi==NULL)\n    {\n        spi_device_interface_config_t device={.clock_speed_hz=APP_RFID_SPI_HZ,.mode=0,.spics_io_num=-1,.queue_size=1};\n        if (spi_bus_add_device(SPI2_HOST,&amp;device,&amp;spi)!=ESP_OK) { return false; }\n    }\n    return true;\n}\n/* Two-byte full-duplex transfers complete before manual SS is released. */\nstatic uint8_t reg_access(uint8_t reg,uint8_t value,bool read)\n{\n    if (spi==NULL) { io_ok=false; return 0; }\n    spi_transaction_t t={.flags=SPI_TRANS_USE_TXDATA|SPI_TRANS_USE_RXDATA,.length=16};\n    t.tx_data[0]=(uint8_t)((reg&lt;&lt;1U)|(read ? 0x80U : 0U)); t.tx_data[1]=value;\n    esp_err_t low=gpio_set_level(APP_RFID_SS_GPIO,0);\n    esp_err_t transfer=low==ESP_OK ? spi_device_polling_transmit(spi,&amp;t) : low;\n    esp_err_t high=gpio_set_level(APP_RFID_SS_GPIO,1);\n    if (transfer!=ESP_OK || high!=ESP_OK) { io_ok=false; }\n    return t.rx_data[1];\n}\nstatic void wr(uint8_t reg,uint8_t value) { (void)reg_access(reg,value,false); }\nstatic uint8_t rd(uint8_t reg) { return reg_access(reg,0,true); }\n/* ISO14443-A CRC, initial value 0x6363, least significant byte first. */\nstatic void crc_append(uint8_t *bytes,size_t length)\n{\n    uint16_t crc=0x6363U;\n    for (size_t i=0;i&lt;length;++i)\n    {\n        uint8_t value=(uint8_t)(bytes[i]^(uint8_t)crc);\n        value=(uint8_t)(value^(uint8_t)(value&lt;&lt;4U));\n        crc=(uint16_t)((crc&gt;&gt;8U)^((uint16_t)value&lt;&lt;8U)^((uint16_t)value&lt;&lt;3U)^(value&gt;&gt;4U));\n    }\n    bytes[length]=(uint8_t)crc; bytes[length+1U]=(uint8_t)(crc&gt;&gt;8U);\n}\n/* Poll at most 35 ms per exchange and never beyond the enclosing operation budget. */\nstatic bool exchange(uint8_t command,const uint8_t *tx,size_t count,unsigned last_bits,uint8_t *rx,size_t *length,unsigned *bits)\n{\n    if (!io_ok || esp_timer_get_time()&gt;=deadline) { return false; }\n    wr(1,0); wr(4,0x7f); wr(10,0x80);\n    for (size_t i=0;i&lt;count;++i) { wr(9,tx[i]); }\n    wr(13,(uint8_t)last_bits); wr(1,command);\n    if (command==0x0cU) { wr(13,(uint8_t)(0x80U|last_bits)); }\n    int64_t start=esp_timer_get_time(); uint8_t irq=0;\n    while (io_ok &amp;&amp; esp_timer_get_time()-start&lt;35000 &amp;&amp; esp_timer_get_time()&lt;deadline)\n    {\n        irq=rd(4);\n        if ((irq&amp;(command==0x0eU ? 0x10U : 0x30U))!=0U) { break; }\n        vTaskDelay(1);\n    }\n    wr(13,0);\n    if (!io_ok || (irq&amp;(command==0x0eU ? 0x10U : 0x30U))==0U || (rd(6)&amp;0x1bU)!=0U) { return false; }\n    if (command==0x0eU) { return (rd(8)&amp;8U)!=0U; }\n    size_t received=rd(10); unsigned tail=rd(12)&amp;7U;\n    if (received&gt;*length) { return false; }\n    for (size_t i=0;i&lt;received;++i) { rx[i]=rd(9); }\n    *length=received; *bits=received==0U ? 0U : (unsigned)((received-1U)*8U)+(tail==0U ? 8U : tail);\n    return io_ok;\n}\n/* Validate CRC on full-byte PICC replies. */\nstatic bool transceive(uint8_t *tx,size_t count,uint8_t *rx,size_t *length)\n{\n    unsigned bits=0;\n    if (!exchange(0x0c,tx,count,0,rx,length,&amp;bits) || bits!=*length*8U || *length&lt;3U) { return false; }\n    uint8_t check[20];\n    if (*length&gt;sizeof(check)) { return false; }\n    memcpy(check,rx,*length); crc_append(check,*length-2U);\n    return memcmp(check+*length-2U,rx+*length-2U,2)==0;\n}\n/* Cascade tags contribute 3 UID bytes until the final four-byte level. */\nstatic bool select_tag(uint8_t uid[10],size_t *uid_length)\n{\n    uint8_t tx[12]={0x26},rx[20]; size_t length=sizeof(rx); unsigned bits=0;\n    wr(20,(uint8_t)(rd(20)|3U)); vTaskDelay(pdMS_TO_TICKS(5)+1U);\n    if (!exchange(0x0c,tx,1,7,rx,&amp;length,&amp;bits) || bits!=16U) { return false; }\n    *uid_length=0;\n    for (unsigned level=0;level&lt;3U;++level)\n    {\n        tx[0]=(uint8_t)(0x93U+level*2U); tx[1]=0x20;\n        length=sizeof(rx);\n        if (!exchange(0x0c,tx,2,0,rx,&amp;length,&amp;bits) || bits!=40U || (rx[0]^rx[1]^rx[2]^rx[3])!=rx[4]) { return false; }\n        bool cascade=rx[0]==0x88U;\n        size_t added=cascade ? 3U : 4U;\n        if (*uid_length+added&gt;10U || (level==2U &amp;&amp; cascade)) { return false; }\n        memcpy(uid+*uid_length,rx+(cascade ? 1U : 0U),added); *uid_length+=added;\n        tx[1]=0x70; memcpy(tx+2,rx,5); crc_append(tx,7); length=sizeof(rx);\n        if (!transceive(tx,9,rx,&amp;length) || length!=3U || (((rx[0]&amp;4U)!=0U)!=cascade)) { return false; }\n        if (!cascade) { return (rx[0]&amp;0x18U)==8U; }\n    }\n    return false;\n}\nstatic bool authenticate(const uint8_t *uid,size_t length)\n{\n    uint8_t tx[12]={0x60,4,255,255,255,255,255,255},rx[1]; size_t size=sizeof(rx); unsigned bits=0;\n    memcpy(tx+8,uid+length-4U,4);\n    return exchange(0x0e,tx,sizeof(tx),0,rx,&amp;size,&amp;bits);\n}\nstatic bool read_block(uint8_t block,uint8_t bytes[16])\n{\n    if (block&lt;4U || block&gt;6U) { return false; }\n    uint8_t tx[4]={0x30,block},rx[18]; size_t size=sizeof(rx); crc_append(tx,2);\n    if (!transceive(tx,4,rx,&amp;size) || size!=18U) { return false; }\n    memcpy(bytes,rx,16); return true;\n}\nstatic bool ack(uint8_t *tx,size_t length)\n{\n    uint8_t rx[2]; size_t size=sizeof(rx); unsigned bits=0;\n    return exchange(0x0c,tx,length,0,rx,&amp;size,&amp;bits) &amp;&amp; bits==4U &amp;&amp; (rx[0]&amp;15U)==10U;\n}\n/* This guard applies to every write, including diagnostic restore. */\nstatic bool write_block(uint8_t block,const uint8_t bytes[16])\n{\n    if (block&lt;4U || block&gt;6U) { return false; }\n    uint8_t tx[18]={0xa0,block}; crc_append(tx,2);\n    if (!ack(tx,4)) { return false; }\n    memcpy(tx,bytes,16); crc_append(tx,16); return ack(tx,18);\n}\nstatic bool read_all(uint8_t blocks[3][16])\n{\n    for (unsigned i=0;i&lt;3U;++i) { if (!read_block((uint8_t)(4U+i),blocks[i])) { return false; } }\n    return true;\n}\nstatic bool write_all(uint8_t blocks[3][16])\n{\n    bool ok=true;\n    for (unsigned i=0;i&lt;3U;++i) { if (!write_block((uint8_t)(4U+i),blocks[i])) { ok=false; } }\n    uint8_t check[3][16]; return read_all(check) &amp;&amp; memcmp(check,blocks,sizeof(check))==0 &amp;&amp; ok;\n}\n/* Cleanup does not depend on success of the preceding exchange. */\nstatic void reader_cleanup(void)\n{\n    int64_t saved=deadline; deadline=esp_timer_get_time()+40000;\n    uint8_t halt[4]={0x50,0},rx[2]; size_t size=sizeof(rx); unsigned bits=0;\n    crc_append(halt,2); (void)exchange(0x0c,halt,4,0,rx,&amp;size,&amp;bits);\n    wr(8,(uint8_t)(rd(8)&amp;~8U)); wr(1,0); wr(20,(uint8_t)(rd(20)&amp;~3U));\n    if (gpio_set_level(APP_RFID_SS_GPIO,1)!=ESP_OK) { io_ok=false; }\n    deadline=saved;\n}\n/* Acquire calibrated ADC channels only while the SPI bus is detached. */\nstatic bool arch_sample(int mv[2])\n{\n    bool ok=gpio_set_level(APP_RFID_SS_GPIO,1)==ESP_OK;\n    if (spi!=NULL) { if (spi_bus_remove_device(spi)!=ESP_OK) { ok=false; } else { spi=NULL; } }\n    if (bus &amp;&amp; spi==NULL) { if (spi_bus_free(SPI2_HOST)!=ESP_OK) { ok=false; } else { bus=false; } }\n    adc_oneshot_unit_handle_t adc=NULL; adc_cali_handle_t cal[2]={NULL,NULL};\n    const adc_channel_t channels[2]={ADC_CHANNEL_1,ADC_CHANNEL_2};\n    gpio_config_t pins={.pin_bit_mask=(UINT64_C(1)&lt;&lt;APP_RFID_SCK_ARCH_TOP_GPIO)|(UINT64_C(1)&lt;&lt;APP_RFID_MOSI_ARCH_SIDE_GPIO),.mode=GPIO_MODE_DISABLE,.pull_up_en=GPIO_PULLUP_DISABLE,.pull_down_en=GPIO_PULLDOWN_DISABLE,.intr_type=GPIO_INTR_DISABLE};\n    if (ok) { ok=gpio_config(&amp;pins)==ESP_OK; }\n    adc_oneshot_unit_init_cfg_t unit={.unit_id=ADC_UNIT_1};\n    if (ok) { ok=adc_oneshot_new_unit(&amp;unit,&amp;adc)==ESP_OK; }\n    for (unsigned p=0;p&lt;2U &amp;&amp; ok;++p)\n    {\n        adc_oneshot_chan_cfg_t chan={.atten=ADC_ATTEN_DB_12,.bitwidth=ADC_BITWIDTH_DEFAULT};\n        adc_cali_curve_fitting_config_t cfg={.unit_id=ADC_UNIT_1,.chan=channels[p],.atten=ADC_ATTEN_DB_12,.bitwidth=ADC_BITWIDTH_DEFAULT};\n        ok=adc_oneshot_config_channel(adc,channels[p],&amp;chan)==ESP_OK &amp;&amp; adc_cali_create_scheme_curve_fitting(&amp;cfg,&amp;cal[p])==ESP_OK;\n    }\n    vTaskDelay(pdMS_TO_TICKS(APP_ARCH_SETTLE_MS)+1U);\n    for (unsigned p=0;p&lt;2U &amp;&amp; ok;++p)\n    {\n        int sum=0;\n        for (unsigned i=0;i&lt;APP_ARCH_ADC_SAMPLES &amp;&amp; ok;++i)\n        { int value=0; ok=esp_timer_get_time()&lt;deadline &amp;&amp; adc_oneshot_get_calibrated_result(adc,cal[p],channels[p],&amp;value)==ESP_OK; sum+=value; }\n        mv[p]=sum/(int)APP_ARCH_ADC_SAMPLES;\n    }\n    for (unsigned p=0;p&lt;2U;++p) { if (cal[p]!=NULL &amp;&amp; adc_cali_delete_scheme_curve_fitting(cal[p])!=ESP_OK) { ok=false; } }\n    if (adc!=NULL &amp;&amp; adc_oneshot_del_unit(adc)!=ESP_OK) { ok=false; }\n    bool restored=spi_restore(); return ok &amp;&amp; restored;\n}\n/* Count labels follow measured voltages, supporting either sensor polarity. */\nstatic bool decode(const int mv[2],bool bits[4])\n{\n    for (unsigned p=0;p&lt;2U;++p)\n    {\n        if (calibration.mask[p]!=7U) { return false; }\n        unsigned order[3]={0,1,2};\n        for (unsigned i=0;i&lt;3U;++i) { for (unsigned j=i+1U;j&lt;3U;++j) { if (calibration.mv[p][order[j]]&lt;calibration.mv[p][order[i]]) { unsigned swap=order[i]; order[i]=order[j]; order[j]=swap; } } }\n        int lower=(calibration.mv[p][order[0]]+calibration.mv[p][order[1]])/2;\n        int upper=(calibration.mv[p][order[1]]+calibration.mv[p][order[2]])/2;\n        unsigned count=order[mv[p]&lt;lower ? 0 : (mv[p]&lt;upper ? 1 : 2)];\n        bits[p*2U]=count&gt;=1U; bits[p*2U+1U]=count==2U;\n    }\n    return true;\n}\nvoid sensor_hw_init(void)\n{\n    shared=xSemaphoreCreateMutexStatic(&amp;shared_storage);\n    io_ok=true;\n    if (gpio_set_level(APP_RFID_SS_GPIO,1)!=ESP_OK || gpio_set_direction(APP_RFID_SS_GPIO,GPIO_MODE_OUTPUT)!=ESP_OK || !spi_restore()) { ESP_LOGE(\&quot;rfid\&quot;,\&quot;SPI unavailable\&quot;); return; }\n    deadline=esp_timer_get_time()+100000; wr(1,0x0f); vTaskDelay(pdMS_TO_TICKS(50)+1U);\n    version=rd(0x37); ESP_LOGI(\&quot;rfid\&quot;,\&quot;version=0x%02X present=%s\&quot;,version,version!=0 &amp;&amp; version!=255 &amp;&amp; io_ok ? \&quot;yes\&quot; : \&quot;no\&quot;);\n    wr(0x2a,0x8d); wr(0x2b,0x3e); wr(0x2c,0); wr(0x2d,30); wr(0x15,0x40); wr(0x11,0x3d); reader_cleanup();\n    nvs_handle_t handle; size_t size=sizeof(calibration); calibration_t stored={0};\n    if (nvs_open(\&quot;arch_ir\&quot;,NVS_READONLY,&amp;handle)==ESP_OK)\n    { if (nvs_get_blob(handle,\&quot;levels\&quot;,&amp;stored,&amp;size)==ESP_OK &amp;&amp; size==sizeof(stored) &amp;&amp; stored.magic==0x41524331U) { calibration=stored; } nvs_close(handle); }\n}\nvoid sensor_hw_run(sensor_result_t *r)\n{\n    if (r==NULL) { return; }\n    deadline=r-&gt;request.accepted_us+APP_SENSOR_BUDGET_US; io_ok=true;\n    if (shared==NULL || xSemaphoreTake(shared,pdMS_TO_TICKS(10))!=pdTRUE) { strcpy(r-&gt;error,\&quot;BUSY\&quot;); return; }\n    if (r-&gt;request.op&gt;=SENSOR_MEASURE)\n    {\n        bool ok=true, first[4]={false};\n        unsigned samples=r-&gt;request.op==SENSOR_MEASURE ? 3U : 1U;\n        for (unsigned i=0;i&lt;samples &amp;&amp; ok;++i)\n        {\n            ok=arch_sample(r-&gt;mv);\n            if (ok &amp;&amp; r-&gt;request.op!=SENSOR_CAL)\n            { ok=decode(r-&gt;mv,r-&gt;bits); if (i==0U) { memcpy(first,r-&gt;bits,sizeof(first)); } else if (memcmp(first,r-&gt;bits,sizeof(first))!=0) { ok=false; } }\n        }\n        if (ok &amp;&amp; r-&gt;request.op==SENSOR_CAL)\n        {\n            unsigned p=r-&gt;request.pair,l=r-&gt;request.level;\n            calibration_t next=calibration;\n            ok=p&lt;2U &amp;&amp; l&lt;3U;\n            if (ok)\n            {\n                for (unsigned i=0;i&lt;3U;++i) { if (i!=l &amp;&amp; (next.mask[p]&amp;(1U&lt;&lt;i))!=0U &amp;&amp; abs(r-&gt;mv[p]-next.mv[p][i])&lt;APP_ARCH_MIN_LEVEL_MV) { ok=false; } }\n                next.mv[p][l]=r-&gt;mv[p]; next.mask[p]|=(uint8_t)(1U&lt;&lt;l); next.magic=0x41524331U;\n                nvs_handle_t h;\n                if (ok) { ok=nvs_open(\&quot;arch_ir\&quot;,NVS_READWRITE,&amp;h)==ESP_OK; if (ok) { ok=nvs_set_blob(h,\&quot;levels\&quot;,&amp;next,sizeof(next))==ESP_OK &amp;&amp; nvs_commit(h)==ESP_OK; nvs_close(h); } }\n                if (ok) { calibration=next; }\n            }\n        }\n        r-&gt;valid=ok &amp;&amp; r-&gt;request.op!=SENSOR_CAL;\n        if (!ok) { strcpy(r-&gt;error,\&quot;IR_UNSTABLE\&quot;); }\n    }\n    else\n    {\n        uint8_t uid[10]; size_t length=0; bool found=false;\n        if (!spi_restore()) { io_ok=false; }\n        r-&gt;version=rd(0x37);\n        if (r-&gt;request.op!=SENSOR_INFO)\n        {\n            found=select_tag(uid,&amp;length) &amp;&amp; authenticate(uid,length);\n            if (!found) { strcpy(r-&gt;error,\&quot;NO_TAG\&quot;); }\n            else\n            {\n                for (size_t i=0;i&lt;length;++i) { (void)snprintf(r-&gt;uid+i*3U,sizeof(r-&gt;uid)-i*3U,i+1U==length ? \&quot;%02X\&quot; : \&quot;%02X:\&quot;,uid[i]); }\n                bool ok=read_all(r-&gt;blocks);\n                if (r-&gt;request.op==SENSOR_WRITE) { ok=ok &amp;&amp; write_all(r-&gt;request.blocks); }\n                if (r-&gt;request.op==SENSOR_TEST &amp;&amp; ok)\n                {\n                    uint8_t pattern[3][16]; memset(pattern,0xa5,sizeof(pattern));\n                    /* Always restore all backup blocks, even if pattern verification failed. */\n                    bool tested=write_all(pattern);\n                    deadline=esp_timer_get_time()+APP_SENSOR_BUDGET_US;\n                    r-&gt;restore_failed=!write_all(r-&gt;blocks); ok=tested &amp;&amp; !r-&gt;restore_failed;\n                }\n                if (!ok) { strcpy(r-&gt;error,r-&gt;request.op==SENSOR_READ ? \&quot;NO_TAG\&quot; : \&quot;WRITE_FAIL\&quot;); }\n            }\n        }\n        else if (!io_ok || r-&gt;version==0U || r-&gt;version==255U) { strcpy(r-&gt;error,\&quot;NO_TAG\&quot;); }\n        reader_cleanup();\n    }\n    if (xSemaphoreGive(shared)!=pdTRUE) { ESP_LOGE(\&quot;sensors\&quot;,\&quot;mutex release failed\&quot;); }\n}\n&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (0 chunks)</summary>
+        
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>update_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/configs/app_config.h&quot;,
+  &quot;old_str&quot;: &quot;#endif&quot;,
+  &quot;replacement&quot;: &quot;#define APP_RFID_SPI_HZ 1000000\n#define APP_ARCH_SETTLE_MS 5U\n#define APP_ARCH_ADC_SAMPLES 32U\n#define APP_ARCH_MIN_LEVEL_MV 300\n#define APP_SENSOR_BUDGET_US INT64_C(1200000)\n#endif&quot;,
+  &quot;multiple&quot;: false,
+  &quot;edits&quot;: &quot;&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (1 chunk)</summary>
+        
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\configs\app_config.h (L13–13)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;#define APP_RFID_SPI_HZ 1000000</div><div class="diff-add">+&nbsp;#define APP_ARCH_SETTLE_MS 5U</div><div class="diff-add">+&nbsp;#define APP_ARCH_ADC_SAMPLES 32U</div><div class="diff-add">+&nbsp;#define APP_ARCH_MIN_LEVEL_MV 300</div><div class="diff-add">+&nbsp;#define APP_SENSOR_BUDGET_US INT64_C(1200000)</div></div>
+          <div class="diff-note">
+            <div class="diff-note-label">Note to the model</div>
+            <div class="diff-note-body">The edited lines now read:
+  11 | #define APP_CONSOLE_USB_BUFFER_BYTES 256U
+  12 | #define APP_STATUS_BUFFER_BYTES 512U
+  13 | #define APP_RFID_SPI_HZ 1000000
+  14 | #define APP_ARCH_SETTLE_MS 5U
+  15 | #define APP_ARCH_ADC_SAMPLES 32U
+  16 | #define APP_ARCH_MIN_LEVEL_MV 300
+  17 | #define APP_SENSOR_BUDGET_US INT64_C(1200000)
+  18 | #endif</div>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>update_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/platforms/esp32/net.c&quot;,
+  &quot;old_str&quot;: &quot;&quot;,
+  &quot;replacement&quot;: &quot;&quot;,
+  &quot;multiple&quot;: false,
+  &quot;edits&quot;: &quot;[{\&quot;old_str\&quot;:\&quot;#include \\\&quot;motion.h\\\&quot;\&quot;,\&quot;replacement\&quot;:\&quot;#include \\\&quot;motion.h\\\&quot;\\n#include \\\&quot;sensors.h\\\&quot;\&quot;},{\&quot;old_str\&quot;:\&quot;    motion_snapshot_t s; motion_snapshot(&amp;s);\&quot;,\&quot;replacement\&quot;:\&quot;    sensor_result_t sensor;\\n    if (sensors_result(false,&amp;sensor) &amp;&amp; sensor.request.generation==generation)\\n    {\\n        cJSON *ack=cJSON_CreateObject();\\n        cJSON_AddStringToObject(ack,\\\&quot;t\\\&quot;,\\\&quot;ack\\\&quot;); cJSON_AddNumberToObject(ack,\\\&quot;id\\\&quot;,sensor.request.id);\\n        bool ok=sensor.error[0]==&#39;\\\\0&#39;; cJSON_AddBoolToObject(ack,\\\&quot;ok\\\&quot;,ok);\\n        if (!ok) { cJSON_AddStringToObject(ack,\\\&quot;err\\\&quot;,sensor.error); }\\n        else\\n        {\\n            cJSON_AddNullToObject(ack,\\\&quot;err\\\&quot;);\\n            if (sensor.request.op==SENSOR_MEASURE)\\n            { const char *keys[]={\\\&quot;w1\\\&quot;,\\\&quot;w2\\\&quot;,\\\&quot;s1\\\&quot;,\\\&quot;s2\\\&quot;}; for (unsigned i=0;i&lt;4U;++i) { cJSON_AddBoolToObject(ack,keys[i],sensor.bits[i]); } }\\n            else\\n            {\\n                cJSON_AddStringToObject(ack,\\\&quot;uid\\\&quot;,sensor.uid);\\n                if (sensor.request.op==SENSOR_READ)\\n                {\\n                    cJSON *blocks=cJSON_AddArrayToObject(ack,\\\&quot;blocks\\\&quot;);\\n                    for (unsigned i=0;i&lt;3U;++i)\\n                    { char hex[33]; for (unsigned k=0;k&lt;16U;++k) { (void)snprintf(hex+k*2U,3,\\\&quot;%02X\\\&quot;,sensor.blocks[i][k]); } cJSON_AddItemToArray(blocks,cJSON_CreateString(hex)); }\\n                }\\n            }\\n        }\\n        send_json(ack);\\n    }\\n    motion_snapshot_t s; motion_snapshot(&amp;s);\&quot;},{\&quot;old_str\&quot;:\&quot;    for (size_t i=0U;i&lt;4U;++i) { cJSON_AddBoolToObject(ir,names[i],false); }\&quot;,\&quot;replacement\&quot;:\&quot;    bool arch[4]; bool arch_valid=sensors_cached(arch);\\n    for (size_t i=0U;i&lt;4U;++i) { if (arch_valid) { cJSON_AddBoolToObject(ir,names[i],arch[i]); } else { cJSON_AddNullToObject(ir,names[i]); } }\&quot;},{\&quot;old_str\&quot;:\&quot;    reply_t reply={.command=command}; const char *failure=NULL;\&quot;,\&quot;replacement\&quot;:\&quot;    reply_t reply={.command=command}; const char *failure=NULL;\\n    bool sensor_command=false;\\n    sensor_request_t sensor={.id=command.id,.generation=generation,.accepted_us=esp_timer_get_time()};\&quot;},{\&quot;old_str\&quot;:\&quot;            failure=valid ? \\\&quot;NO_TAG\\\&quot; : \\\&quot;BAD_ARG\\\&quot;;\&quot;,\&quot;replacement\&quot;:\&quot;            if (!valid) { failure=\\\&quot;BAD_ARG\\\&quot;; }\\n            else\\n            {\\n                sensor_command=true; sensor.op=SENSOR_WRITE;\\n                for (int i=0;i&lt;3;++i)\\n                {\\n                    const char *hex=cJSON_GetArrayItem(blocks,i)-&gt;valuestring;\\n                    for (unsigned k=0;k&lt;16U;++k)\\n                    {\\n                        unsigned value=0;\\n                        for (unsigned n=0;n&lt;2U;++n) { char ch=hex[k*2U+n]; value=value*16U+(unsigned)(ch&lt;=&#39;9&#39; ? ch-&#39;0&#39; : (ch&lt;=&#39;F&#39; ? ch-&#39;A&#39;+10 : ch-&#39;a&#39;+10)); }\\n                        sensor.blocks[i][k]=(uint8_t)value;\\n                    }\\n                }\\n            }\&quot;},{\&quot;old_str\&quot;:\&quot;        else if (strcmp(command.type,\\\&quot;measure\\\&quot;)==0 || strcmp(command.type,\\\&quot;read_tag\\\&quot;)==0) { failure=\\\&quot;NO_TAG\\\&quot;; }\&quot;,\&quot;replacement\&quot;:\&quot;        else if (strcmp(command.type,\\\&quot;measure\\\&quot;)==0 || strcmp(command.type,\\\&quot;read_tag\\\&quot;)==0) { sensor_command=true; sensor.op=strcmp(command.type,\\\&quot;measure\\\&quot;)==0 ? SENSOR_MEASURE : SENSOR_READ; }\&quot;},{\&quot;old_str\&quot;:\&quot;    if (failure != NULL &amp;&amp; strcmp(failure,\\\&quot;BAD_ARG\\\&quot;)!=0\&quot;,\&quot;replacement\&quot;:\&quot;    if (sensor_command &amp;&amp; failure==NULL)\\n    {\\n        net_command_t refresh={.generation=generation}; strcpy(refresh.type,\\\&quot;ping\\\&quot;);\\n        if (xQueueSend(incoming,&amp;refresh,0U)!=pdTRUE) { ESP_LOGW(\\\&quot;net\\\&quot;,\\\&quot;link refresh queue full\\\&quot;); }\\n        if (!sensors_submit(&amp;sensor)) { strcpy(reply.error,\\\&quot;BUSY\\\&quot;); send_reply(&amp;reply); }\\n        cJSON_Delete(json); return ESP_OK;\\n    }\\n    if (failure != NULL &amp;&amp; strcmp(failure,\\\&quot;BAD_ARG\\\&quot;)!=0\&quot;}]&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (7 chunks)</summary>
+        
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\net.c (L7–7)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;#include &quot;sensors.h&quot;</div></div>
+          <div class="diff-note">
+            <div class="diff-note-label">Note to the model</div>
+            <div class="diff-note-body">The edited lines now read:
+   5 | #include &quot;net.h&quot;
+   6 | #include &quot;motion.h&quot;
+   7 | #include &quot;sensors.h&quot;
+   8 | #include &lt;math.h&gt;
+   9 | #include &lt;stdio.h&gt;
+...
+ 115 |     while (xQueueReceive(outgoing,&amp;reply,0U) == pdTRUE)
+ 116 |     { if (reply.command.generation == generation || reply.event[0] != &#39;\0&#39;) { send_reply(&amp;reply); } }
+ 117 |     sensor_result_t sensor;
+ 118 |     if (sensors_result(false,&amp;sensor) &amp;&amp; sensor.request.generation==generation)
+ 119 |     {
+ 120 |         cJSON *ack=cJSON_CreateObject();
+ 121 |         cJSON_AddStringToObject(ack,&quot;t&quot;,&quot;ack&quot;); cJSON_AddNumberToObject(ack,&quot;id&quot;,sensor.request.id);
+ 122 |         bool ok=sensor.error[0]==&#39;\0&#39;; cJSON_AddBoolToObject(ack,&quot;ok&quot;,ok);
+ 123 |         if (!ok) { cJSON_AddStringToObject(ack,&quot;err&quot;,sensor.error); }
+ 124 |         else
+... (44 more lines changed, lines 125-242)</div>
+          </div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\net.c (L116–116)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;    sensor_result_t sensor;</div><div class="diff-add">+&nbsp;    if (sensors_result(false,&amp;sensor) &amp;&amp; sensor.request.generation==generation)</div><div class="diff-add">+&nbsp;    {</div><div class="diff-add">+&nbsp;        cJSON *ack=cJSON_CreateObject();</div><div class="diff-add">+&nbsp;        cJSON_AddStringToObject(ack,&quot;t&quot;,&quot;ack&quot;); cJSON_AddNumberToObject(ack,&quot;id&quot;,sensor.request.id);</div><div class="diff-add">+&nbsp;        bool ok=sensor.error[0]==&#39;\0&#39;; cJSON_AddBoolToObject(ack,&quot;ok&quot;,ok);</div><div class="diff-add">+&nbsp;        if (!ok) { cJSON_AddStringToObject(ack,&quot;err&quot;,sensor.error); }</div><div class="diff-add">+&nbsp;        else</div><div class="diff-add">+&nbsp;        {</div><div class="diff-add">+&nbsp;            cJSON_AddNullToObject(ack,&quot;err&quot;);</div><div class="diff-add">+&nbsp;            if (sensor.request.op==SENSOR_MEASURE)</div><div class="diff-add">+&nbsp;            { const char *keys[]={&quot;w1&quot;,&quot;w2&quot;,&quot;s1&quot;,&quot;s2&quot;}; for (unsigned i=0;i&lt;4U;++i) { cJSON_AddBoolToObject(ack,keys[i],sensor.bits[i]); } }</div><div class="diff-add">+&nbsp;            else</div><div class="diff-add">+&nbsp;            {</div><div class="diff-add">+&nbsp;                cJSON_AddStringToObject(ack,&quot;uid&quot;,sensor.uid);</div><div class="diff-add">+&nbsp;                if (sensor.request.op==SENSOR_READ)</div><div class="diff-add">+&nbsp;                {</div><div class="diff-add">+&nbsp;                    cJSON *blocks=cJSON_AddArrayToObject(ack,&quot;blocks&quot;);</div><div class="diff-add">+&nbsp;                    for (unsigned i=0;i&lt;3U;++i)</div><div class="diff-add">+&nbsp;                    { char hex[33]; for (unsigned k=0;k&lt;16U;++k) { (void)snprintf(hex+k*2U,3,&quot;%02X&quot;,sensor.blocks[i][k]); } cJSON_AddItemToArray(blocks,cJSON_CreateString(hex)); }</div><div class="diff-add">+&nbsp;                }</div><div class="diff-add">+&nbsp;            }</div><div class="diff-add">+&nbsp;        }</div><div class="diff-add">+&nbsp;        send_json(ack);</div><div class="diff-add">+&nbsp;    }</div></div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\net.c (L126–127)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp;    for (size_t i=0U;i&lt;4U;++i) { cJSON_AddBoolToObject(ir,names[i],false); }</div><div class="diff-add">+&nbsp;    bool arch[4]; bool arch_valid=sensors_cached(arch);</div><div class="diff-add">+&nbsp;    for (size_t i=0U;i&lt;4U;++i) { if (arch_valid) { cJSON_AddBoolToObject(ir,names[i],arch[i]); } else { cJSON_AddNullToObject(ir,names[i]); } }</div></div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\net.c (L159–159)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;    bool sensor_command=false;</div><div class="diff-add">+&nbsp;    sensor_request_t sensor={.id=command.id,.generation=generation,.accepted_us=esp_timer_get_time()};</div></div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\net.c (L188–189)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp;            failure=valid ? &quot;NO_TAG&quot; : &quot;BAD_ARG&quot;;</div><div class="diff-add">+&nbsp;            if (!valid) { failure=&quot;BAD_ARG&quot;; }</div><div class="diff-add">+&nbsp;            else</div><div class="diff-add">+&nbsp;            {</div><div class="diff-add">+&nbsp;                sensor_command=true; sensor.op=SENSOR_WRITE;</div><div class="diff-add">+&nbsp;                for (int i=0;i&lt;3;++i)</div><div class="diff-add">+&nbsp;                {</div><div class="diff-add">+&nbsp;                    const char *hex=cJSON_GetArrayItem(blocks,i)-&gt;valuestring;</div><div class="diff-add">+&nbsp;                    for (unsigned k=0;k&lt;16U;++k)</div><div class="diff-add">+&nbsp;                    {</div><div class="diff-add">+&nbsp;                        unsigned value=0;</div><div class="diff-add">+&nbsp;                        for (unsigned n=0;n&lt;2U;++n) { char ch=hex[k*2U+n]; value=value*16U+(unsigned)(ch&lt;=&#39;9&#39; ? ch-&#39;0&#39; : (ch&lt;=&#39;F&#39; ? ch-&#39;A&#39;+10 : ch-&#39;a&#39;+10)); }</div><div class="diff-add">+&nbsp;                        sensor.blocks[i][k]=(uint8_t)value;</div><div class="diff-add">+&nbsp;                    }</div><div class="diff-add">+&nbsp;                }</div><div class="diff-add">+&nbsp;            }</div></div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\net.c (L190–191)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp;        else if (strcmp(command.type,&quot;measure&quot;)==0 || strcmp(command.type,&quot;read_tag&quot;)==0) { failure=&quot;NO_TAG&quot;; }</div><div class="diff-add">+&nbsp;        else if (strcmp(command.type,&quot;measure&quot;)==0 || strcmp(command.type,&quot;read_tag&quot;)==0) { sensor_command=true; sensor.op=strcmp(command.type,&quot;measure&quot;)==0 ? SENSOR_MEASURE : SENSOR_READ; }</div></div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\net.c (L193–193)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;    }</div><div class="diff-add">+&nbsp;    if (sensor_command &amp;&amp; failure==NULL)</div><div class="diff-add">+&nbsp;    {</div><div class="diff-add">+&nbsp;        net_command_t refresh={.generation=generation}; strcpy(refresh.type,&quot;ping&quot;);</div><div class="diff-add">+&nbsp;        if (xQueueSend(incoming,&amp;refresh,0U)!=pdTRUE) { ESP_LOGW(&quot;net&quot;,&quot;link refresh queue full&quot;); }</div><div class="diff-add">+&nbsp;        if (!sensors_submit(&amp;sensor)) { strcpy(reply.error,&quot;BUSY&quot;); send_reply(&amp;reply); }</div><div class="diff-add">+&nbsp;        cJSON_Delete(json); return ESP_OK;</div></div>
+        </div>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>update_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/platforms/esp32/board_port.c&quot;,
+  &quot;old_str&quot;: &quot;&quot;,
+  &quot;replacement&quot;: &quot;&quot;,
+  &quot;multiple&quot;: false,
+  &quot;edits&quot;: &quot;[{\&quot;old_str\&quot;:\&quot;#include \\\&quot;net.h\\\&quot;\&quot;,\&quot;replacement\&quot;:\&quot;#include \\\&quot;net.h\\\&quot;\\n#include \\\&quot;sensors.h\\\&quot;\&quot;},{\&quot;old_str\&quot;:\&quot;    else if (line[0] != &#39;\\\\0&#39;)\&quot;,\&quot;replacement\&quot;:\&quot;    else if (strncmp(line,\\\&quot;rfid \\\&quot;,5U)==0 || strncmp(line,\\\&quot;arch \\\&quot;,5U)==0)\\n    {\\n        sensor_request_t request={.console=true,.accepted_us=esp_timer_get_time()};\\n        bool valid=true;\\n        if (strcmp(line,\\\&quot;rfid info\\\&quot;)==0) { request.op=SENSOR_INFO; }\\n        else if (strcmp(line,\\\&quot;rfid read\\\&quot;)==0) { request.op=SENSOR_READ; }\\n        else if (strcmp(line,\\\&quot;rfid test\\\&quot;)==0) { request.op=SENSOR_TEST; console_write(\\\&quot;test writes blocks 4-6 temporarily; do not remove tag until restore completes\\\\r\\\\n\\\&quot;); }\\n        else if (strcmp(line,\\\&quot;arch read\\\&quot;)==0) { request.op=SENSOR_ARCH_READ; }\\n        else\\n        {\\n            char pair[8],extra; unsigned level;\\n            valid=sscanf(line,\\\&quot;arch cal %7s %u %c\\\&quot;,pair,&amp;level,&amp;extra)==2 &amp;&amp; level&lt;3U &amp;&amp; (strcmp(pair,\\\&quot;top\\\&quot;)==0 || strcmp(pair,\\\&quot;side\\\&quot;)==0);\\n            if (valid) { request.op=SENSOR_CAL; request.pair=strcmp(pair,\\\&quot;top\\\&quot;)==0 ? 0U : 1U; request.level=level; }\\n        }\\n        console_write(!valid ? \\\&quot;BAD_ARG\\\\r\\\\n\\\&quot; : (sensors_submit(&amp;request) ? \\\&quot;sensor queued\\\\r\\\\n\\\&quot; : \\\&quot;BUSY\\\\r\\\\n\\\&quot;));\\n    }\\n    else if (line[0] != &#39;\\\\0&#39;)\&quot;},{\&quot;old_str\&quot;:\&quot;    console_write(\\\&quot;GripSense STOPPED;\&quot;,\&quot;replacement\&quot;:\&quot;    if (!sensors_init()) { console_write(\\\&quot;sensor task unavailable; existing services remain active\\\\r\\\\n\\\&quot;); }\\n    console_write(\\\&quot;rfid info|read|test; arch read; arch cal top|side 0|1|2\\\\r\\\\n\\\&quot;);\\n    console_write(\\\&quot;GripSense STOPPED;\&quot;},{\&quot;old_str\&quot;:\&quot;        char received = &#39;\\\\0&#39;;\&quot;,\&quot;replacement\&quot;:\&quot;        sensor_result_t result;\\n        if (sensors_result(true,&amp;result))\\n        {\\n            char report[256];\\n            (void)snprintf(report,sizeof(report),\\\&quot;sensor %s version=%02X uid=%s top_mv=%d side_mv=%d valid=%d w1=%d w2=%d s1=%d s2=%d restore=%s\\\\r\\\\n\\\&quot;,result.error[0]==&#39;\\\\0&#39; ? \\\&quot;OK\\\&quot; : result.error,result.version,result.uid,result.mv[0],result.mv[1],result.valid,result.bits[0],result.bits[1],result.bits[2],result.bits[3],result.request.op!=SENSOR_TEST ? \\\&quot;not-run\\\&quot; : (result.restore_failed ? \\\&quot;FAILED\\\&quot; : (result.error[0]==&#39;\\\\0&#39; ? \\\&quot;verified\\\&quot; : \\\&quot;not-established\\\&quot;)));\\n            console_write(report);\\n            if (result.request.op==SENSOR_READ &amp;&amp; result.error[0]==&#39;\\\\0&#39;)\\n            {\\n                for (unsigned i=0;i&lt;3U;++i)\\n                { char hex[35]; for (unsigned k=0;k&lt;16U;++k) { (void)snprintf(hex+k*2U,3,\\\&quot;%02X\\\&quot;,result.blocks[i][k]); } strcpy(hex+32,\\\&quot;\\\\r\\\\n\\\&quot;); console_write(hex); }\\n            }\\n        }\\n        char received = &#39;\\\\0&#39;;\&quot;}]&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (4 chunks)</summary>
+        
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\board_port.c (L7–7)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;#include &quot;sensors.h&quot;</div></div>
+          <div class="diff-note">
+            <div class="diff-note-label">Note to the model</div>
+            <div class="diff-note-body">The edited lines now read:
+   5 | #include &quot;motion.h&quot;
+   6 | #include &quot;net.h&quot;
+   7 | #include &quot;sensors.h&quot;
+   8 | #include &lt;inttypes.h&gt;
+   9 | #include &lt;stddef.h&gt;
+...
+ 135 |         console_write(net_wifi(line+5) ? &quot;hotspot saved\r\n&quot; : &quot;invalid hotspot or persistence unavailable\r\n&quot;);
+ 136 |     }
+ 137 |     else if (strncmp(line,&quot;rfid &quot;,5U)==0 || strncmp(line,&quot;arch &quot;,5U)==0)
+ 138 |     {
+ 139 |         sensor_request_t request={.console=true,.accepted_us=esp_timer_get_time()};
+ 140 |         bool valid=true;
+ 141 |         if (strcmp(line,&quot;rfid info&quot;)==0) { request.op=SENSOR_INFO; }
+ 142 |         else if (strcmp(line,&quot;rfid read&quot;)==0) { request.op=SENSOR_READ; }
+ 143 |         else if (strcmp(line,&quot;rfid test&quot;)==0) { request.op=SENSOR_TEST; console_write(&quot;test writes blocks 4-6 temporarily; do not remove tag until restore completes\r\n&quot;); }
+ 144 |         else if (strcmp(line,&quot;arch read&quot;)==0) { request.op=SENSOR_ARCH_READ; }
+... (22 more lines changed, lines 145-198)</div>
+          </div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\board_port.c (L136–136)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;    else if (strncmp(line,&quot;rfid &quot;,5U)==0 || strncmp(line,&quot;arch &quot;,5U)==0)</div><div class="diff-add">+&nbsp;    {</div><div class="diff-add">+&nbsp;        sensor_request_t request={.console=true,.accepted_us=esp_timer_get_time()};</div><div class="diff-add">+&nbsp;        bool valid=true;</div><div class="diff-add">+&nbsp;        if (strcmp(line,&quot;rfid info&quot;)==0) { request.op=SENSOR_INFO; }</div><div class="diff-add">+&nbsp;        else if (strcmp(line,&quot;rfid read&quot;)==0) { request.op=SENSOR_READ; }</div><div class="diff-add">+&nbsp;        else if (strcmp(line,&quot;rfid test&quot;)==0) { request.op=SENSOR_TEST; console_write(&quot;test writes blocks 4-6 temporarily; do not remove tag until restore completes\r\n&quot;); }</div><div class="diff-add">+&nbsp;        else if (strcmp(line,&quot;arch read&quot;)==0) { request.op=SENSOR_ARCH_READ; }</div><div class="diff-add">+&nbsp;        else</div><div class="diff-add">+&nbsp;        {</div><div class="diff-add">+&nbsp;            char pair[8],extra; unsigned level;</div><div class="diff-add">+&nbsp;            valid=sscanf(line,&quot;arch cal %7s %u %c&quot;,pair,&amp;level,&amp;extra)==2 &amp;&amp; level&lt;3U &amp;&amp; (strcmp(pair,&quot;top&quot;)==0 || strcmp(pair,&quot;side&quot;)==0);</div><div class="diff-add">+&nbsp;            if (valid) { request.op=SENSOR_CAL; request.pair=strcmp(pair,&quot;top&quot;)==0 ? 0U : 1U; request.level=level; }</div><div class="diff-add">+&nbsp;        }</div><div class="diff-add">+&nbsp;        console_write(!valid ? &quot;BAD_ARG\r\n&quot; : (sensors_submit(&amp;request) ? &quot;sensor queued\r\n&quot; : &quot;BUSY\r\n&quot;));</div><div class="diff-add">+&nbsp;    }</div></div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\board_port.c (L164–164)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;    if (!sensors_init()) { console_write(&quot;sensor task unavailable; existing services remain active\r\n&quot;); }</div><div class="diff-add">+&nbsp;    console_write(&quot;rfid info|read|test; arch read; arch cal top|side 0|1|2\r\n&quot;);</div></div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\board_port.c (L168–168)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;        sensor_result_t result;</div><div class="diff-add">+&nbsp;        if (sensors_result(true,&amp;result))</div><div class="diff-add">+&nbsp;        {</div><div class="diff-add">+&nbsp;            char report[256];</div><div class="diff-add">+&nbsp;            (void)snprintf(report,sizeof(report),&quot;sensor %s version=%02X uid=%s top_mv=%d side_mv=%d valid=%d w1=%d w2=%d s1=%d s2=%d restore=%s\r\n&quot;,result.error[0]==&#39;\0&#39; ? &quot;OK&quot; : result.error,result.version,result.uid,result.mv[0],result.mv[1],result.valid,result.bits[0],result.bits[1],result.bits[2],result.bits[3],result.request.op!=SENSOR_TEST ? &quot;not-run&quot; : (result.restore_failed ? &quot;FAILED&quot; : (result.error[0]==&#39;\0&#39; ? &quot;verified&quot; : &quot;not-established&quot;)));</div><div class="diff-add">+&nbsp;            console_write(report);</div><div class="diff-add">+&nbsp;            if (result.request.op==SENSOR_READ &amp;&amp; result.error[0]==&#39;\0&#39;)</div><div class="diff-add">+&nbsp;            {</div><div class="diff-add">+&nbsp;                for (unsigned i=0;i&lt;3U;++i)</div><div class="diff-add">+&nbsp;                { char hex[35]; for (unsigned k=0;k&lt;16U;++k) { (void)snprintf(hex+k*2U,3,&quot;%02X&quot;,result.blocks[i][k]); } strcpy(hex+32,&quot;\r\n&quot;); console_write(hex); }</div><div class="diff-add">+&nbsp;            }</div><div class="diff-add">+&nbsp;        }</div></div>
+        </div>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>mcu_build</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;operation&quot;: &quot;build&quot;,
+  &quot;project_path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense&quot;,
+  &quot;target&quot;: &quot;esp32c5&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>✗ Build failed: 4 error(s), 1 warning(s) — first: Undefined reference to &#39;sensors_result&#39; [undefined_reference]
+
+── Error 1/5 (error) ──
+Kind: undefined_reference
+Message: Undefined reference to &#39;sensors_result&#39;
+Cause: Symbol &#39;sensors_result&#39; is declared (header included) but not defined — the implementing library/component is not linked.
+Fix: Add the component containing &#39;sensors_result&#39; to REQUIRES in main/CMakeLists.txt
+── Error 2/5 (error) ──
+Kind: undefined_reference
+Message: Undefined reference to &#39;sensors_cached&#39;
+Cause: Symbol &#39;sensors_cached&#39; is declared (header included) but not defined — the implementing library/component is not linked.
+Fix: Add the component containing &#39;sensors_cached&#39; to REQUIRES in main/CMakeLists.txt
+── Error 3/5 (error) ──
+Kind: undefined_reference
+Message: Undefined reference to &#39;sensors_submit&#39;
+Cause: Symbol &#39;sensors_submit&#39; is declared (header included) but not defined — the implementing library/component is not linked.
+Fix: Add the component containing &#39;sensors_submit&#39; to REQUIRES in main/CMakeLists.txt
+... and 2 more error(s)
+Suggested next steps:
+- esp32_build (Retry build after applying fix from diagnostics above)</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>cat</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;paths&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/main/CMakeLists.txt,C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/platforms/esp32/sensors.c,C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/platforms/esp32/sensor_hw.c&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>Paths found:
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\sensors.c
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\sensor_hw.c
+C:\Users\Saiaravindhan\craftifai-workspace\gripsense\main\CMakeLists.txt
+</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>update_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/main/CMakeLists.txt&quot;,
+  &quot;old_str&quot;: &quot;&quot;,
+  &quot;replacement&quot;: &quot;&quot;,
+  &quot;multiple&quot;: false,
+  &quot;edits&quot;: &quot;[{\&quot;old_str\&quot;:\&quot;SRCS \\\&quot;main.c\\\&quot;\&quot;,\&quot;replacement\&quot;:\&quot;SRCS \\\&quot;main.c\\\&quot;\\n         \\\&quot;../firmware/platforms/esp32/sensors.c\\\&quot;\\n         \\\&quot;../firmware/platforms/esp32/sensor_hw.c\\\&quot;\&quot;},{\&quot;old_str\&quot;:\&quot;PRIV_REQUIRES esp_driver_ledc\&quot;,\&quot;replacement\&quot;:\&quot;PRIV_REQUIRES esp_driver_spi esp_adc esp_driver_ledc\&quot;}]&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (2 chunks)</summary>
+        
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\main\CMakeLists.txt (L3–3)</div>
+          <div class="diff-body"><div class="diff-add">+&nbsp;         &quot;../firmware/platforms/esp32/sensors.c&quot;</div><div class="diff-add">+&nbsp;         &quot;../firmware/platforms/esp32/sensor_hw.c&quot;</div></div>
+          <div class="diff-note">
+            <div class="diff-note-label">Note to the model</div>
+            <div class="diff-note-body">The edited lines now read:
+   1 | idf_component_register(
+   2 |     SRCS &quot;main.c&quot;
+   3 |          &quot;../firmware/platforms/esp32/sensors.c&quot;
+   4 |          &quot;../firmware/platforms/esp32/sensor_hw.c&quot;
+   5 |          &quot;../firmware/platforms/esp32/net.c&quot;
+   6 |          &quot;../firmware/services/control.c&quot;
+...
+  13 |     INCLUDE_DIRS &quot;.&quot; &quot;../firmware/services&quot; &quot;../firmware/interfaces&quot;
+  14 |                  &quot;../firmware/configs&quot; &quot;../firmware/bsp&quot;
+  15 |     PRIV_REQUIRES esp_driver_spi esp_adc esp_driver_ledc esp_driver_gptimer nvs_flash esp_driver_gpio esp_driver_usb_serial_jtag esp_timer esp_system freertos esp_http_server esp_wifi esp_netif esp_ev …
+  16 | target_compile_options(${COMPONENT_LIB} PRIVATE
+  17 |     -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wundef -Wformat=2)</div>
+          </div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\main\CMakeLists.txt (L13–14)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp;    PRIV_REQUIRES esp_driver_ledc esp_driver_gptimer nvs_flash esp_driver_gpio esp_driver_usb_serial_jtag esp_timer esp_system freertos esp_http_server esp_wifi esp_netif esp_event json)</div><div class="diff-add">+&nbsp;    PRIV_REQUIRES esp_driver_spi esp_adc esp_driver_ledc esp_driver_gptimer nvs_flash esp_driver_gpio esp_driver_usb_serial_jtag esp_timer esp_system freertos esp_http_server esp_wifi esp_netif esp_event json)</div></div>
+        </div>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>mcu_build</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;operation&quot;: &quot;build&quot;,
+  &quot;project_path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense&quot;,
+  &quot;target&quot;: &quot;esp32c5&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>✓ Built successfully in 115.5s
+Suggested next steps:
+- esp32_device (Flash the built firmware to device)</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>update_textdoc</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense/firmware/platforms/esp32/sensor_hw.c&quot;,
+  &quot;old_str&quot;: &quot;&quot;,
+  &quot;replacement&quot;: &quot;&quot;,
+  &quot;multiple&quot;: false,
+  &quot;edits&quot;: &quot;[{\&quot;old_str\&quot;:\&quot;uint8_t tx[12]={0x26}\&quot;,\&quot;replacement\&quot;:\&quot;uint8_t tx[12]={0x52}\&quot;},{\&quot;old_str\&quot;:\&quot;{ if (nvs_get_blob(handle,\\\&quot;levels\\\&quot;,&amp;stored,&amp;size)==ESP_OK &amp;&amp; size==sizeof(stored) &amp;&amp; stored.magic==0x41524331U) { calibration=stored; } nvs_close(handle); }\&quot;,\&quot;replacement\&quot;:\&quot;{\\n        bool valid=nvs_get_blob(handle,\\\&quot;levels\\\&quot;,&amp;stored,&amp;size)==ESP_OK &amp;&amp; size==sizeof(stored) &amp;&amp; stored.magic==0x41524331U;\\n        for (unsigned p=0;p&lt;2U &amp;&amp; valid;++p)\\n        {\\n            if (stored.mask[p]&gt;7U) { valid=false; }\\n            for (unsigned i=0;i&lt;3U;++i)\\n            {\\n                if (stored.mv[p][i]&lt;0 || stored.mv[p][i]&gt;5000) { valid=false; }\\n                for (unsigned j=i+1U;j&lt;3U;++j)\\n                { if ((stored.mask[p]&amp;(1U&lt;&lt;i))!=0U &amp;&amp; (stored.mask[p]&amp;(1U&lt;&lt;j))!=0U &amp;&amp; abs(stored.mv[p][i]-stored.mv[p][j])&lt;APP_ARCH_MIN_LEVEL_MV) { valid=false; } }\\n            }\\n        }\\n        if (valid) { calibration=stored; }\\n        nvs_close(handle);\\n    }\&quot;}]&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg diff-msg">
+      <details class="diff-details">
+        <summary>📝 Code changes (2 chunks)</summary>
+        
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\sensor_hw.c (L108–109)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp;    uint8_t tx[12]={0x26},rx[20]; size_t length=sizeof(rx); unsigned bits=0;</div><div class="diff-add">+&nbsp;    uint8_t tx[12]={0x52},rx[20]; size_t length=sizeof(rx); unsigned bits=0;</div></div>
+          <div class="diff-note">
+            <div class="diff-note-label">Note to the model</div>
+            <div class="diff-note-body">The edited lines now read:
+ 106 | static bool select_tag(uint8_t uid[10],size_t *uid_length)
+ 107 | {
+ 108 |     uint8_t tx[12]={0x52},rx[20]; size_t length=sizeof(rx); unsigned bits=0;
+ 109 |     wr(20,(uint8_t)(rd(20)|3U)); vTaskDelay(pdMS_TO_TICKS(5)+1U);
+ 110 |     if (!exchange(0x0c,tx,1,7,rx,&amp;length,&amp;bits) || bits!=16U) { return false; }
+...
+ 227 |     nvs_handle_t handle; size_t size=sizeof(calibration); calibration_t stored={0};
+ 228 |     if (nvs_open(&quot;arch_ir&quot;,NVS_READONLY,&amp;handle)==ESP_OK)
+ 229 |     {
+ 230 |         bool valid=nvs_get_blob(handle,&quot;levels&quot;,&amp;stored,&amp;size)==ESP_OK &amp;&amp; size==sizeof(stored) &amp;&amp; stored.magic==0x41524331U;
+ 231 |         for (unsigned p=0;p&lt;2U &amp;&amp; valid;++p)
+ 232 |         {
+ 233 |             if (stored.mask[p]&gt;7U) { valid=false; }
+ 234 |             for (unsigned i=0;i&lt;3U;++i)
+ 235 |             {
+ 236 |                 if (stored.mv[p][i]&lt;0 || stored.mv[p][i]&gt;5000) { valid=false; }
+... (7 more lines changed, lines 237-243)</div>
+          </div>
+        </div>
+
+        <div class="diff-chunk">
+          <div class="diff-header">📄 edit: C:\Users\Saiaravindhan\craftifai-workspace\gripsense\firmware\platforms\esp32\sensor_hw.c (L229–230)</div>
+          <div class="diff-body"><div class="diff-remove">-&nbsp;    { if (nvs_get_blob(handle,&quot;levels&quot;,&amp;stored,&amp;size)==ESP_OK &amp;&amp; size==sizeof(stored) &amp;&amp; stored.magic==0x41524331U) { calibration=stored; } nvs_close(handle); }</div><div class="diff-add">+&nbsp;    {</div><div class="diff-add">+&nbsp;        bool valid=nvs_get_blob(handle,&quot;levels&quot;,&amp;stored,&amp;size)==ESP_OK &amp;&amp; size==sizeof(stored) &amp;&amp; stored.magic==0x41524331U;</div><div class="diff-add">+&nbsp;        for (unsigned p=0;p&lt;2U &amp;&amp; valid;++p)</div><div class="diff-add">+&nbsp;        {</div><div class="diff-add">+&nbsp;            if (stored.mask[p]&gt;7U) { valid=false; }</div><div class="diff-add">+&nbsp;            for (unsigned i=0;i&lt;3U;++i)</div><div class="diff-add">+&nbsp;            {</div><div class="diff-add">+&nbsp;                if (stored.mv[p][i]&lt;0 || stored.mv[p][i]&gt;5000) { valid=false; }</div><div class="diff-add">+&nbsp;                for (unsigned j=i+1U;j&lt;3U;++j)</div><div class="diff-add">+&nbsp;                { if ((stored.mask[p]&amp;(1U&lt;&lt;i))!=0U &amp;&amp; (stored.mask[p]&amp;(1U&lt;&lt;j))!=0U &amp;&amp; abs(stored.mv[p][i]-stored.mv[p][j])&lt;APP_ARCH_MIN_LEVEL_MV) { valid=false; } }</div><div class="diff-add">+&nbsp;            }</div><div class="diff-add">+&nbsp;        }</div><div class="diff-add">+&nbsp;        if (valid) { calibration=stored; }</div><div class="diff-add">+&nbsp;        nvs_close(handle);</div><div class="diff-add">+&nbsp;    }</div></div>
+        </div>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>mcu_check</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;project_path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense&quot;,
+  &quot;files&quot;: &quot;firmware/platforms/esp32/sensor_hw.c,firmware/platforms/esp32/sensors.c,firmware/platforms/esp32/net.c,firmware/platforms/esp32/board_port.c&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>✗ 5 issue(s) found across 4 file(s) (1.0s)
+
+── Error 1/5 (warning) ──
+File: C:/Desktop/FirmGen/Prerequisites/06_ESP-IDF/esp-idf-release-v5.5/components/newlib/platform_include/stdio.h:10:2
+Kind: generic_error
+Message: #include_next is a GCC extension
+Fix: Review the error at C:/Desktop/FirmGen/Prerequisites/06_ESP-IDF/esp-idf-release-v5.5/components/newlib/platform_include/stdio.h:10:2
+── Error 2/5 (warning) ──
+File: C:/Desktop/FirmGen/Prerequisites/06_ESP-IDF/esp-idf-release-v5.5/components/newlib/platform_include/stdio.h:12:5
+Kind: generic_error
+Message: &quot;CONFIG_LIBC_PICOLIBC&quot; is not defined, evaluates to 0 [-Wundef]
+Fix: Review the error at C:/Desktop/FirmGen/Prerequisites/06_ESP-IDF/esp-idf-release-v5.5/components/newlib/platform_include/stdio.h:12:5
+── Error 3/5 (warning) ──
+File: C:/Desktop/FirmGen/Prerequisites/06_ESP-IDF/esp-idf-release-v5.5/components/esp_common/include/esp_compiler.h:19:6
+Kind: generic_error
+Message: &quot;CONFIG_COMPILER_OPTIMIZATION_PERF&quot; is not defined, evaluates to 0 [-Wundef]
+Fix: Review the error at C:/Desktop/FirmGen/Prerequisites/06_ESP-IDF/esp-idf-release-v5.5/components/esp_common/include/esp_compiler.h:19:6
+... and 2 more error(s)
+Suggested next steps:
+- esp32_check (Re-run after fixing the errors above)
+- esp32_build (Run a full build once esp32_check is clean)</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        
+        <details class="tool-call">
+          <summary>🔧 <strong>mcu_build</strong></summary>
+          <pre class="code-block"><code>{
+  &quot;operation&quot;: &quot;build&quot;,
+  &quot;project_path&quot;: &quot;C:/Users/Saiaravindhan/craftifai-workspace/gripsense&quot;,
+  &quot;target&quot;: &quot;esp32c5&quot;
+}</code></pre>
+        </details>
+      </div>
+    </div>
+
+    <div class="msg tool-msg">
+      <details class="tool-result tool-ok">
+        <summary>✅ Tool result</summary>
+        <pre class="code-block"><code>✓ Built successfully in 14.6s
+Suggested next steps:
+- esp32_device (Flash the built firmware to device)</code></pre>
+      </details>
+    </div>
+
+    <div class="msg assistant-msg">
+      <div class="msg-avatar assistant-avatar">AI</div>
+      <div class="msg-bubble assistant-bubble">
+        <div class="msg-text"><p>Changes are saved and the <strong>ESP32-C5 target build passes</strong>. <strong>Nothing was flashed.</strong></p>
+<p>Added a queued sensor worker, RC522 block operations, shared SPI/ADC acquisition, NVS arch calibration, console commands, and asynchronous WebSocket responses with connection-generation checks. Existing motion and servo source files were not changed.</p>
+<p><strong>Validation limits:</strong> Host tests and hardware tests were not run. The syntax check reported SDK-header warnings; the final target build succeeded. Timing, SPI/ADC handoff, and preservation of existing runtime behavior still need board testing. This is not yet acceptance-qualified.</p>
+<h3>Files changed</h3>
+<ul><li><code>main/CMakeLists.txt</code></li><li><code>firmware/configs/app_config.h</code></li><li><code>firmware/interfaces/sensors.h</code> — new</li><li><code>firmware/interfaces/sensor_hw.h</code> — new</li><li><code>firmware/platforms/esp32/sensors.c</code> — new</li><li><code>firmware/platforms/esp32/sensor_hw.c</code> — new</li><li><code>firmware/platforms/esp32/net.c</code></li><li><code>firmware/platforms/esp32/board_port.c</code></li></ul>
+<h3>Test steps after an authorized flash</h3>
+<ol><li><strong>Regression:</strong> Verify STOPPED startup, homing, limits, motion, servo, USB console, Wi-Fi and 200 ms heartbeats.</li><li><strong>Reader absent:</strong> Disconnect RC522; verify version/absence reporting and continued motion, console and network operation.</li><li><strong>RFID:</strong> Use a disposable Classic 1K tag. Run <code>rfid info</code>, <code>rfid read</code>, then <code>rfid test</code>; compare original blocks before/after. Remove the tag during testing and check the restoration warning.</li><li><strong>Protocol:</strong> Exercise valid/invalid <code>write<em>tag</code>, <code>read</em>tag</code>, overlapping requests (<code>BUSY</code>), and reconnect during an operation. Confirm no old reply reaches the replacement client and ACK latency stays below 1.5 s.</li><li><strong>Calibration:</strong> Run <code>arch cal top 0|1|2</code> and <code>arch cal side 0|1|2</code> with corresponding physical states. Verify rejection below 300 mV separation and persistence after reset.</li><li><strong>Measurement:</strong> Verify <code>arch read</code> voltages/count mapping, stable three-sample <code>measure</code>, <code>IR_UNSTABLE</code> without calibration or during changing inputs, and null heartbeat arch fields before the first good sample.</li><li><strong>Shared pins:</strong> Alternate arch and RFID requests repeatedly; inspect SS staying HIGH during ADC acquisition and successful RFID operation afterward.</li></ol>
+<p><strong>Remaining implementation gap:</strong> The new hardware code combines RFID and arch functionality in <code>sensor<em>hw.c</code>, rather than providing the separately requested <code>rfid</code> and <code>arch</em>ir</code> modules. Automated regression/fault-injection coverage also remains outstanding.</p></div>
+      </div>
+    </div>
+    </div>
+
+    <div class="export-footer">
+      Exported from CraftifAI &mdash; December 19, 2026 at 11:48 AM
+    </div>
+
+  </div>
+</body>
+</html>
